@@ -1,0 +1,85 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux (Intel/AMD), os: ubuntu-latest }
+          - { name: Linux (ARM), os: ubuntu-24.04-arm }
+          - { name: macOS (ARM), os: macos-latest }
+          # Only `Heap` and `FreeList`: `FastAlloc` does not support Windows.
+          - { name: Windows (no FastAlloc), os: windows-latest }
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test
+      - run: cargo test --release
+      - run: cargo test --release --features hardened
+      - run: cargo test --no-default-features
+
+  lint:
+    name: Clippy and benchmark build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --no-self-update --component clippy && rustup default stable
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --manifest-path compare/Cargo.toml -- -D warnings
+
+  oldest-rust:
+    name: Oldest supported Rust (1.88)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.88 --no-self-update
+      - run: cargo +1.88 test
+
+  address-sanitizer:
+    name: AddressSanitizer (Intel/AMD Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install nightly --no-self-update
+      - run: cargo +nightly test --tests --target x86_64-unknown-linux-gnu
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+
+  # On macOS, because on Linux it reports false races in the uninstrumented std.
+  thread-sanitizer:
+    name: ThreadSanitizer (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install nightly --no-self-update
+      - run: cargo +nightly test --tests --target aarch64-apple-darwin
+        env:
+          RUSTFLAGS: -Zsanitizer=thread
+
+  # Miri cannot run `FastAlloc`, which relies on system calls it does not support.
+  miri:
+    name: Miri (FreeList)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install nightly --no-self-update --component miri,rust-src
+      - run: cargo +nightly miri test --no-default-features --test allocator

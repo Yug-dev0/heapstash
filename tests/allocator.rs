@@ -129,7 +129,9 @@ fn stress(seed: u64) {
         let mut live: Vec<Live> = Vec::new();
         let mut failures = 0;
 
-        for step in 0..20_000 {
+        // Miri is thousands of times slower than normal code.
+        let steps = if cfg!(miri) { 500 } else { 20_000 };
+        for step in 0..steps {
             if live.is_empty() || random(100) < 55 {
                 let l = layout(random(1500), 1 << random(11));
                 match list.alloc(l) {
