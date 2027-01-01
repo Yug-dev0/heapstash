@@ -14,7 +14,7 @@
 
 </div>
 
-Every `Vec`, `String` and `Box` asks a **memory allocator** for space and gives it back later. Programs do this millions of times, so a faster allocator can speed up a whole program without changing the rest of its code.
+Every `Vec`, `String` and `Box` asks a **memory allocator** for space and gives it back later. Programs do this millions of times, so a faster allocator can speed up a whole program without changing the rest of its code. How much depends on the program: [three real ones](#in-real-programs) ran 0–6% faster than with the macOS allocator.
 
 `heapstash` is an allocator for Rust with no C code. It comes in three sizes:
 
@@ -94,7 +94,41 @@ assert_eq!(list.free_blocks().count(), 1);
 
 ## Benchmarks
 
-`FastAlloc` is compared with [mimalloc](https://github.com/microsoft/mimalloc), [jemalloc](https://github.com/jemalloc/jemalloc) and the allocator built into each system.
+### In real programs
+
+Three well-known Rust programs, each built with four different allocators. Times are in milliseconds, and lower is better:
+
+| Program | FastAlloc | mimalloc | jemalloc | macOS malloc |
+|---|--:|--:|--:|--:|
+| [Typst](https://github.com/typst/typst), making a 244-page PDF | **1,926** | 1,986 | 2,004 | 2,049 |
+| [Tokei](https://github.com/XAMPPRocky/tokei), counting lines of code | 1,053 | **1,050** | 1,079 | 1,114 |
+| [ripgrep](https://github.com/BurntSushi/ripgrep), search with many matches | 890 | 893 | 886 | **882** |
+| ripgrep, search with few matches | 824 | 825 | 824 | **819** |
+
+Peak memory in MiB, where lower is also better:
+
+| Program | FastAlloc | mimalloc | jemalloc | macOS malloc |
+|---|--:|--:|--:|--:|
+| Typst | 690 | 683 | 636 | **635** |
+| Tokei | 130 | 157 | 137 | **110** |
+| ripgrep, many matches | 39 | 41 | 37 | **31** |
+| ripgrep, few matches | 27 | 28 | 26 | **21** |
+
+- **Typst** ran 6% faster than with the macOS allocator, and **Tokei** about 5% faster, though Tokei's times varied a lot between runs.
+- **ripgrep** showed no real difference. It spends little of its time allocating.
+- **Memory use was 9–26% higher** than with the macOS allocator.
+- **The output was identical** with all four allocators.
+
+<details>
+<summary><b>How this was measured</b></summary>
+
+Each time is the median of 15 runs on an Apple M1 Pro with macOS, switching between allocators after every run. The versions were Typst 0.15.1, Tokei 15.0.0 and ripgrep 16.0.0. Tokei and ripgrep read the source code of several hundred Rust packages, with more than 22,000 Rust files. Typst compiled a generated document of text, tables and equations. No long-running server has been tested yet.
+
+</details>
+
+### In small tests
+
+These tests do almost nothing except allocate, so the differences are much larger than in a real program. `FastAlloc` is compared with [mimalloc](https://github.com/microsoft/mimalloc), [jemalloc](https://github.com/jemalloc/jemalloc) and the allocator built into each system.
 
 **On macOS** it is the fastest, or within 2% of the fastest, in all nine tests:
 
@@ -154,7 +188,7 @@ Times are nanoseconds per allocation, or microseconds where marked. Lower is bet
 
 </details>
 
-**Read these with care.** They are small tests written for this project, and `FastAlloc` was tuned using them. Each number is the median of 7 runs on one Apple M1 Pro, with Linux running in Docker. Part of the lead on large buffers comes from keeping up to 128 MiB of freed memory ready for reuse. Measure your own program before you choose.
+**Read these with care.** The small tests were written for this project, and `FastAlloc` was tuned using them. Each of their numbers is the median of 7 runs on one Apple M1 Pro, with Linux running in Docker. Part of the lead on large buffers comes from keeping up to 128 MiB of freed memory ready for reuse. Measure your own program before you choose.
 
 To run them yourself (this also builds mimalloc and jemalloc, so you need a C compiler):
 
@@ -255,6 +289,7 @@ println!("{} bytes of address space in use", alloc.mapped_bytes());
 
 This is a young project, and it has not been used in production yet. If you need something proven today, use mimalloc or jemalloc.
 
+- **It uses more memory than the system allocator** in most of the tests above.
 - **Speed is measured only on an Apple M1 Pro.** The tests also pass on Intel/AMD Linux, but its speed there has not been measured.
 - **No Windows support** for `FastAlloc`. `Heap` and `FreeList` do not depend on the operating system.
 - **Unused memory is not returned on a timer.** Up to 128 MiB stays cached until you call `trim()`, and each thread can hold up to 1.5 MiB of other threads' blocks.

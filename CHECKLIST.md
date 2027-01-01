@@ -30,6 +30,7 @@
 - [x] AddressSanitizer (Linux): no memory errors
 - [x] Clippy: no warnings
 - [x] Benchmarks against mimalloc, jemalloc and the system malloc (`cargo bench`)
+- [x] Real programs: Typst, Tokei and ripgrep, with identical output
 
 ### Release
 - [x] License: MIT or Apache-2.0
@@ -41,4 +42,5 @@
 - [ ] Return unused memory to the OS automatically
 - [ ] Windows support for `FastAlloc`
 - [ ] Publish on crates.io
-- [ ] Try it in real programs
+- [ ] Use less memory
+- [ ] Try it in a long-running server
