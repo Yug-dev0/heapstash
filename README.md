@@ -130,14 +130,14 @@ Each time is the median of 15 runs on an Apple M1 Pro with macOS, switching betw
 
 These tests do almost nothing except allocate, so the differences are much larger than in a real program. `FastAlloc` is compared with [mimalloc](https://github.com/microsoft/mimalloc), [jemalloc](https://github.com/jemalloc/jemalloc) and the allocator built into each system.
 
-**On macOS** it is the fastest, tied, or within 5% of the fastest in all nine tests:
+**On macOS** it is the fastest, tied, or within 5% of the fastest in all nine tests. A shorter bar is faster:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-macos-dark.svg">
   <img src="docs/images/bench-macos-light.svg" alt="Bar charts of nine benchmarks on macOS. The same numbers are in the table below." width="880">
 </picture>
 
-**On Linux** it is the fastest or tied in six of the nine, and second in the rest:
+**On Linux** it is the fastest or tied in six of the nine, and second in the rest. Again, a shorter bar is faster:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-linux-dark.svg">

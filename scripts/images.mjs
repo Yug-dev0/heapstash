@@ -173,16 +173,19 @@ function bench(t, { title, system, rows }) {
   const { text, rect } = pen(t);
   const cols = 3, pw = 264, ph = 142, bar = 116;
   let s = text(32, 42, title, { size: 20, weight: 600 });
-  s += text(32, 64, "Nanoseconds per allocation, except where marked µs. Shorter is better. Each chart has its own scale.", { size: 13, fill: t.soft });
+  s += text(W - 32, 42, "Shorter bar = faster", { size: 18, weight: 700, anchor: "end" });
+  s += text(32, 64, "Time in nanoseconds per allocation, except where marked µs. Each chart has its own scale.", { size: 13, fill: t.soft });
   rows.forEach((row, i) => {
-    const x = 32 + (i % cols) * (pw + 12), y = 100 + Math.floor(i / cols) * ph, max = Math.max(...row);
+    const x = 32 + (i % cols) * (pw + 12), y = 100 + Math.floor(i / cols) * ph, max = Math.max(...row), best = Math.min(...row);
     s += text(x, y, TITLES[i], { size: 14, weight: 600 });
     row.forEach((v, j) => {
       const by = y + 14 + j * 24, w = Math.max((v / max) * bar, 5), mine = j === 0;
       const name = j === 3 ? system : NAMES[j];
       s += text(x + 92, by + 12, name, { size: 12, fill: mine ? t.ink : t.soft, weight: mine ? 600 : 400, anchor: "end" });
       s += `<path d="M${x + 100} ${by}h${(w - 4).toFixed(1)}q4 0 4 4v8q0 4 -4 4h-${(w - 4).toFixed(1)}z" fill="${mine ? t.blue : t.other}"/>`;
-      s += text(x + 106 + w, by + 12, v >= 100 ? Math.round(v) : v.toFixed(1), { size: 12, weight: mine ? 600 : 400 });
+      const value = v >= 100 ? String(Math.round(v)) : v.toFixed(1);
+      s += text(x + 106 + w, by + 12, value, { size: 12, weight: mine ? 600 : 400 });
+      if (v === best) s += text(x + 112 + w + value.length * 7, by + 12, "✓ fastest", { size: 12, weight: 600 });
     });
   });
   return svg(t, 100 + 3 * ph, `Benchmark results on ${title}: FastAlloc, mimalloc, jemalloc and ${system}`, s);
