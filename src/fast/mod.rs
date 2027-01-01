@@ -8,6 +8,7 @@ mod cache;
 mod heap;
 mod lock;
 mod os;
+mod purge;
 mod segment;
 mod size;
 
@@ -53,7 +54,7 @@ impl FastAlloc {
         let heap = HEAP.get();
         if !heap.is_null() {
             // SAFETY: the heap in thread-local storage belongs to this thread.
-            unsafe { ThreadHeap::collect(heap) };
+            unsafe { ThreadHeap::purge_all(heap) };
         }
         cache::clear();
     }

@@ -125,6 +125,69 @@ pub unsafe fn unmap(p: *mut u8, len: usize) {
     }
 }
 
+/// Returns the memory behind a range to the system, but keeps the addresses. What the
+/// range then contains is unspecified. Call [`reuse`] before using it again.
+///
+/// # Safety
+/// The range must have been mapped by this module and be unused.
+pub unsafe fn purge(p: *mut u8, len: usize) {
+    // Unlike the alternatives, these show in the memory use of the process at once.
+    #[cfg(target_vendor = "apple")]
+    const ADVICE: libc::c_int = libc::MADV_FREE_REUSABLE;
+    #[cfg(not(target_vendor = "apple"))]
+    const ADVICE: libc::c_int = libc::MADV_DONTNEED;
+    // SAFETY: guaranteed by the caller.
+    unsafe { advise(p, len, ADVICE) };
+}
+
+/// Tells macOS that a purged range is in use again, so that it is counted correctly.
+/// Other systems notice by themselves.
+///
+/// # Safety
+/// The same as for [`purge`].
+pub unsafe fn reuse(p: *mut u8, len: usize) {
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        advise(p, len, libc::MADV_FREE_REUSE)
+    };
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = (p, len);
+}
+
+/// Stops Linux from backing a range with 2 MiB pages. Those would also fill the gaps
+/// that are empty or purged.
+///
+/// # Safety
+/// The range must have been mapped by this module.
+pub unsafe fn no_huge_pages(p: *mut u8, len: usize) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: guaranteed by the caller. This never changes the contents.
+    unsafe {
+        advise(p, len, libc::MADV_NOHUGEPAGE)
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = (p, len);
+}
+
+/// Calls `madvise` for the system's pages that are entirely inside the range. Without
+/// rounding, it would also affect the memory that follows.
+///
+/// # Safety
+/// The range must have been mapped by this module, and allow for `advice`.
+unsafe fn advise(p: *mut u8, len: usize, advice: libc::c_int) {
+    // SAFETY: the rounded range is inside the original one. Failing is harmless: then
+    // the memory stays as it was.
+    unsafe {
+        let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+        let before = p.addr().wrapping_neg() & (page - 1);
+        let inside = len.saturating_sub(before) & !(page - 1);
+        if inside > 0 {
+            libc::madvise(p.add(before).cast(), inside, advice);
+        }
+    }
+}
+
 /// Reports heap misuse and aborts. Panicking would allocate, and unwinding out of a
 /// global allocator is undefined behaviour.
 #[cold]

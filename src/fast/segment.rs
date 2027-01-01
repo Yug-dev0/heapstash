@@ -8,16 +8,21 @@ use core::ptr;
 
 use super::cache;
 use super::heap::ThreadHeap;
-use super::size::block_size;
+use super::os;
+use super::size::{MAX_SMALL, block_size};
 
 pub const SEGMENT: usize = 4 * 1024 * 1024;
 
-// Linux may back memory with 2 MiB pages, and then even the unused end of each of our
-// pages takes up memory. Halving the small ones cut peak memory by 4%.
-const SMALL_SHIFT: u32 = 15; // 128 pages of 32 KiB
-const MEDIUM_SHIFT: u32 = 19; // 8 pages of 512 KiB
+const SMALL_SHIFT: u32 = 15;
 const MAX_PAGES: usize = SEGMENT >> SMALL_SHIFT;
 pub const MAX_IN_SMALL_PAGE: usize = 4 * 1024;
+
+/// The kinds of page: the largest block in each, and the page size as a power of two.
+/// Every segment has pages of one kind. Smaller pages become empty sooner, and larger
+/// ones are set up less often.
+const PAGES: [(usize, u32); KINDS] =
+    [(MAX_IN_SMALL_PAGE, SMALL_SHIFT), (32 * 1024, 17), (MAX_SMALL, 19)];
+pub const KINDS: usize = 3;
 
 /// How much of a page to add to its free list at a time. Doing it gradually avoids
 /// touching memory that is never used.
@@ -54,13 +59,19 @@ pub struct Segment {
     pub prev: *mut Segment,
     /// One bit per unused page.
     pub unused: u128,
+    /// The unused pages that may still have memory behind them.
+    dirty: u128,
+    /// The dirty pages that already were at the last call of [`purge`](Self::purge).
+    stale: u128,
+    /// The unused pages whose memory went back to the system.
+    purged: u128,
     page_shift: u32,
     pages: [Page; MAX_PAGES],
 }
 
-/// Which kind of segment serves `class`: 0 for small pages, 1 for medium ones.
+/// Which kind of page holds blocks of `class`.
 pub fn kind_of(class: usize) -> usize {
-    (block_size(class) > MAX_IN_SMALL_PAGE) as usize
+    PAGES.iter().take_while(|(max_block, _)| block_size(class) > *max_block).count()
 }
 
 impl Segment {
@@ -71,16 +82,22 @@ impl Segment {
     }
 
     pub fn create(heap: *mut ThreadHeap, kind: usize) -> *mut Segment {
-        let segment: *mut Segment = cache::take(SEGMENT, SEGMENT).0.cast();
+        let (segment, fresh) = cache::take(SEGMENT, SEGMENT);
+        let segment: *mut Segment = segment.cast();
         if !segment.is_null() {
-            let page_shift = [SMALL_SHIFT, MEDIUM_SHIFT][kind];
+            let page_shift = PAGES[kind].1;
             // SAFETY: we own the mapping. `pages` stays uninitialised until used.
             unsafe {
+                // Cut the memory of a busy server by a quarter.
+                os::no_huge_pages(segment.cast(), SEGMENT);
                 (*segment).heap = heap;
                 (*segment).next = ptr::null_mut();
                 (*segment).prev = ptr::null_mut();
                 (*segment).page_shift = page_shift;
                 (*segment).unused = Self::all_pages(page_shift);
+                (*segment).dirty = if fresh { 0 } else { Self::all_pages(page_shift) };
+                (*segment).stale = 0;
+                (*segment).purged = 0;
             }
         }
         segment
@@ -117,8 +134,18 @@ impl Segment {
     pub unsafe fn take_page(this: *mut Segment, class: usize) -> *mut Page {
         // SAFETY: guaranteed by the caller. `start` stays within the segment.
         unsafe {
-            let index = (*this).unused.trailing_zeros() as usize;
-            (*this).unused &= !(1 << index);
+            // Pages that still have their memory are ready for use.
+            let ready = (*this).unused & (*this).dirty;
+            let choice = if ready != 0 { ready } else { (*this).unused };
+            let index = choice.trailing_zeros() as usize;
+            let bit = 1 << index;
+            if (*this).purged & bit != 0 {
+                Self::each_run(this, bit, |p, len| os::reuse(p, len));
+            }
+            (*this).unused &= !bit;
+            (*this).dirty &= !bit;
+            (*this).stale &= !bit;
+            (*this).purged &= !bit;
 
             let size = block_size(class);
             let page_size = 1usize << (*this).page_shift;
@@ -154,7 +181,55 @@ impl Segment {
         // SAFETY: guaranteed by the caller.
         unsafe {
             let first = (&raw mut (*this).pages).cast::<Page>();
-            (*this).unused |= 1 << page.offset_from(first);
+            let bit = 1 << page.offset_from(first);
+            (*this).unused |= bit;
+            (*this).dirty |= bit;
+        }
+    }
+
+    /// Returns the memory of pages that were unused at the last call and still are.
+    ///
+    /// # Safety
+    /// The caller must own `this`.
+    pub unsafe fn purge(this: *mut Segment) {
+        // SAFETY: guaranteed by the caller. Dirty pages are unused.
+        unsafe {
+            let stale = (*this).stale;
+            if stale != 0 {
+                Self::each_run(this, stale, |p, len| os::purge(p, len));
+                (*this).purged |= stale;
+                (*this).dirty &= !stale;
+            }
+            (*this).stale = (*this).dirty;
+        }
+    }
+
+    /// Gives back a segment without blocks in use.
+    ///
+    /// # Safety
+    /// The caller must own `this`, and not use it afterwards.
+    pub unsafe fn destroy(this: *mut Segment) {
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            Self::each_run(this, (*this).purged, |p, len| os::reuse(p, len));
+            cache::give(this.cast(), SEGMENT);
+        }
+    }
+
+    /// Calls `f` with the address and length of each run of neighbouring `pages`,
+    /// leaving out the bookkeeping.
+    unsafe fn each_run(this: *mut Segment, mut pages: u128, f: impl Fn(*mut u8, usize)) {
+        while pages != 0 {
+            // SAFETY: the pages are inside the segment.
+            unsafe {
+                let first = pages.trailing_zeros();
+                let count = (pages >> first).trailing_ones();
+                pages &= !((u128::MAX >> (128 - count)) << first);
+                let shift = (*this).page_shift;
+                let start = ((first as usize) << shift).max(size_of::<Segment>());
+                let end = ((first + count) as usize) << shift;
+                f(this.cast::<u8>().add(start), end - start);
+            }
         }
     }
 }
