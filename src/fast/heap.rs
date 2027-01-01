@@ -45,6 +45,12 @@ fn stash_limit(class: usize) -> u32 {
     (64 * 1024 / block_size(class)).min(256) as u32
 }
 
+/// How many pages to choose from when the current one has no free blocks left. Pages
+/// of small blocks hold little memory each, so for those the search is not worth it.
+fn candidates(class: usize) -> usize {
+    if block_size(class) >= 1024 { 4 } else { 1 }
+}
+
 #[repr(C)]
 pub struct ThreadHeap {
     bins: [Bin; CLASSES],
@@ -146,21 +152,49 @@ impl ThreadHeap {
                 }
             }
             Self::collect_remote(this);
-            loop {
-                let page = (*this).bins[class].head;
+            let mut page = Self::fullest_page(this, class);
+            if page.is_null() {
+                page = Self::new_page(this, class);
                 if page.is_null() {
-                    let page = Self::new_page(this, class);
-                    if page.is_null() {
-                        return ptr::null_mut();
+                    return ptr::null_mut();
+                }
+                Self::enqueue_first(this, page);
+            }
+            if (*page).free.is_null() {
+                Page::extend(page);
+            }
+            Self::pop(page)
+        }
+    }
+
+    /// Picks the page to allocate from next, and puts it first in its bin. Null if all
+    /// pages are full. Using the fullest of a few pages gives the others time to become
+    /// empty, so that their memory can serve other sizes.
+    unsafe fn fullest_page(this: *mut ThreadHeap, class: usize) -> *mut Page {
+        unsafe {
+            let mut best: *mut Page = ptr::null_mut();
+            let mut page = (*this).bins[class].head;
+            let mut left = candidates(class);
+            while !page.is_null() && left > 0 {
+                let next = (*page).next;
+                if !(*page).free.is_null() || Page::can_extend(page) {
+                    // Blocks that were used before come first: their memory is in use.
+                    let rank = |p: *mut Page| (!(*p).free.is_null(), (*p).used);
+                    if best.is_null() || rank(page) > rank(best) {
+                        best = page;
                     }
-                    Self::enqueue(this, page);
-                } else if !(*page).free.is_null() || Page::extend(page) {
-                    return Self::pop(page);
+                    left -= 1;
                 } else {
                     // Full. The next block freed in it puts it back in the bin.
                     Self::dequeue(this, page);
                 }
+                page = next;
             }
+            if !best.is_null() && (*this).bins[class].head != best {
+                Self::dequeue(this, best);
+                Self::enqueue_first(this, best);
+            }
+            best
         }
     }
 
