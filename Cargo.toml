@@ -1,0 +1,25 @@
+[package]
+name = "heapstash"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Free list allocators: a fast thread-caching global allocator, and a tiny no_std one"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Yug-dev0/heapstash"
+
+[features]
+default = ["std"]
+# The thread-caching `FastAlloc` (Unix only). Without it the crate is `no_std`.
+std = ["dep:libc"]
+# Keep the invalid-pointer and double-free checks in release builds.
+hardened = []
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[lib]
+bench = false
+
+[[bench]]
+name = "compare"
+harness = false

@@ -1,0 +1,41 @@
+# Checklist
+
+## Done
+
+### Basic allocator (`FreeList`, `Heap`)
+- [x] First-fit free list with splitting and merging
+- [x] Any alignment, with the skipped gap kept usable
+- [x] `no_std` fixed-size heap usable as a global allocator
+
+### Fast allocator (`FastAlloc`)
+- [x] One heap per thread, so common allocations need no locks
+- [x] Size classes, with a separate free list per page
+- [x] Lock-free frees between threads
+- [x] Reuse of small blocks freed for other threads
+- [x] Heaps of exited threads adopted by new threads
+- [x] Separate mappings for requests over 128 KiB, with a cache for reuse
+- [x] Growing large buffers on Linux without copying (`mremap`)
+- [x] `trim()` to return unused memory to the OS
+- [x] `hardened` feature: invalid pointer and many double free checks in release builds
+
+### Testing (on an Apple M1 Pro: macOS, and ARM64 Linux in Docker)
+- [x] Tests pass in debug, release, `hardened` and `no_std` builds
+- [x] Multi-threaded stress tests that check for corrupted memory
+- [x] ThreadSanitizer: no data races, and it catches ones added on purpose
+- [x] AddressSanitizer (Linux): no memory errors
+- [x] Clippy: no warnings
+- [x] Benchmarks against mimalloc, jemalloc and the system malloc (`cargo bench`)
+
+### Release
+- [x] License: MIT or Apache-2.0
+- [x] README with diagrams and benchmark charts
+- [x] Published on GitHub
+
+## Not done
+- [ ] Test on Intel/AMD (x86-64) Linux
+- [ ] Check with Miri
+- [ ] Return unused memory to the OS automatically
+- [ ] Windows support for `FastAlloc`
+- [ ] Publish on crates.io
+- [ ] Automated tests on GitHub
+- [ ] Try it in real programs
