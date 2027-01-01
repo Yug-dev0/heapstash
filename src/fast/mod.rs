@@ -218,10 +218,13 @@ unsafe fn resize_large(ptr: *mut u8, old: Layout, new: Layout) -> *mut u8 {
     // SAFETY: the mapping is `old` bytes long, and a shrunk tail is no longer used.
     unsafe {
         if new > old {
+            if cache::extend(ptr, old, new) {
+                return ptr;
+            }
             return if align <= MIN_PAGE { os::grow(ptr, old, new) } else { ptr::null_mut() };
         }
         if new < old {
-            os::unmap(ptr.add(new), old - new);
+            cache::give(ptr.add(new), old - new);
         }
     }
     ptr

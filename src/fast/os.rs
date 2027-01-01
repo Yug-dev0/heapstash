@@ -102,6 +102,20 @@ pub unsafe fn grow(p: *mut u8, old: usize, new: usize) -> *mut u8 {
     ptr::null_mut()
 }
 
+/// A clock in milliseconds that never goes back, and is cheap rather than precise.
+pub fn now_ms() -> u64 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC_COARSE;
+    #[cfg(target_vendor = "apple")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW_APPROX;
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `time` is valid for writes.
+    unsafe { libc::clock_gettime(CLOCK, &mut time) };
+    time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000
+}
+
 /// # Safety
 /// The page-aligned range must have been mapped by this module and be unused.
 pub unsafe fn unmap(p: *mut u8, len: usize) {

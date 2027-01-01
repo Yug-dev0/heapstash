@@ -1,5 +1,8 @@
 //! A bounded, process-wide cache of unused mappings, which avoids repeated `mmap`
 //! calls and page faults. Holds both segments and large allocations.
+//!
+//! Mappings that go unused for a while are returned to the OS. There is no timer
+//! thread: each use of the cache also checks for expired ones.
 
 use core::ptr;
 
@@ -8,41 +11,113 @@ use super::os;
 
 const SLOTS: usize = 64;
 const MAX_BYTES: usize = 128 * 1024 * 1024;
+/// How long a mapping may go unused.
+const MAX_AGE_MS: u64 = 20;
+/// Mappings are only split at multiples of this.
+const STEP: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
 struct Mapping {
     ptr: *mut u8,
     len: usize,
+    /// When it was cached.
+    since: u64,
 }
 
-const EMPTY: Mapping = Mapping { ptr: ptr::null_mut(), len: 0 };
+const EMPTY: Mapping = Mapping { ptr: ptr::null_mut(), len: 0, since: 0 };
 
 struct Cache {
     slots: [Mapping; SLOTS],
     bytes: usize,
-    /// The slot to evict next when all are taken.
-    oldest: usize,
 }
 
 // SAFETY: the cache exclusively owns the mappings it holds.
 unsafe impl Send for Cache {}
 
-static CACHE: SpinLock<Cache> =
-    SpinLock::new(Cache { slots: [EMPTY; SLOTS], bytes: 0, oldest: 0 });
+static CACHE: SpinLock<Cache> = SpinLock::new(Cache { slots: [EMPTY; SLOTS], bytes: 0 });
+
+/// The age of the larger mapping, which two joined ones then share.
+fn larger(a: &Mapping, b: &Mapping) -> u64 {
+    if a.len > b.len { a.since } else { b.since }
+}
+
+impl Cache {
+    fn remove(&mut self, slot: usize) -> Mapping {
+        let mapping = core::mem::replace(&mut self.slots[slot], EMPTY);
+        self.bytes -= mapping.len;
+        mapping
+    }
+
+    /// Removes the mapping cached for the longest time, if it has expired.
+    fn expire(&mut self, now: u64) -> Mapping {
+        let mut oldest = None;
+        for (i, m) in self.slots.iter().enumerate() {
+            if !m.ptr.is_null() && oldest.is_none_or(|o: usize| m.since < self.slots[o].since) {
+                oldest = Some(i);
+            }
+        }
+        match oldest {
+            Some(i) if now.saturating_sub(self.slots[i].since) > MAX_AGE_MS => self.remove(i),
+            _ => EMPTY,
+        }
+    }
+}
 
 /// Returns `len` bytes aligned to `align`, and whether they are known to be zero.
 /// The pointer is null when the OS is out of memory.
 pub fn take(len: usize, align: usize) -> (*mut u8, bool) {
-    let cached = CACHE.with(|cache| {
-        let fits = |m: &&mut Mapping| m.len == len && m.ptr.addr() & (align - 1) == 0;
-        let found = core::mem::replace(cache.slots.iter_mut().find(fits)?, EMPTY);
-        cache.bytes -= len;
-        Some(found.ptr)
+    let now = os::now_ms();
+    let (found, expired) = CACHE.with(|cache| {
+        let mut best: Option<usize> = None;
+        for (i, m) in cache.slots.iter().enumerate() {
+            if m.len >= len
+                && m.ptr.addr() & (align - 1) == 0
+                && best.is_none_or(|b| m.len < cache.slots[b].len)
+            {
+                best = Some(i);
+                if m.len == len {
+                    break;
+                }
+            }
+        }
+        let found = match best {
+            Some(i) => {
+                let m = &mut cache.slots[i];
+                let found = m.ptr;
+                cache.bytes -= len;
+                if m.len == len {
+                    *m = EMPTY;
+                } else {
+                    m.ptr = m.ptr.wrapping_add(len);
+                    m.len -= len;
+                }
+                found
+            }
+            None => ptr::null_mut(),
+        };
+        (found, cache.expire(now))
     });
-    match cached {
-        Some(p) => (p, false),
-        None => (os::map(len, align), true),
-    }
+    release(expired);
+    if found.is_null() { (os::map(len, align), true) } else { (found, false) }
+}
+
+/// Grows an allocation into cached memory that happens to follow it. Returns false,
+/// changing nothing, if there is not enough.
+pub fn extend(ptr: *mut u8, old: usize, new: usize) -> bool {
+    let end = ptr.addr() + old;
+    let more = new - old;
+    CACHE.with(|cache| {
+        let next = cache.slots.iter_mut().find(|m| m.ptr.addr() == end && m.len >= more);
+        let Some(m) = next else { return false };
+        if m.len == more {
+            *m = EMPTY;
+        } else {
+            m.ptr = m.ptr.wrapping_add(more);
+            m.len -= more;
+        }
+        cache.bytes -= more;
+        true
+    })
 }
 
 /// Gives back a mapping, keeping it for reuse if there is room.
@@ -50,24 +125,49 @@ pub fn take(len: usize, align: usize) -> (*mut u8, bool) {
 /// # Safety
 /// The range must be a whole mapping obtained from [`take`] and no longer in use.
 pub unsafe fn give(ptr: *mut u8, len: usize) {
-    let unwanted = CACHE.with(|cache| {
-        let new = Mapping { ptr, len };
+    debug_assert!(len.is_multiple_of(STEP));
+    let now = os::now_ms();
+    let (unwanted, expired) = CACHE.with(|cache| {
+        let mut new = Mapping { ptr, len, since: now };
+        for i in 0..SLOTS {
+            let m = cache.slots[i];
+            if !m.ptr.is_null() && m.ptr.addr() + m.len == new.ptr.addr() {
+                new = Mapping { ptr: m.ptr, len: m.len + new.len, since: larger(&m, &new) };
+                cache.remove(i);
+            } else if !m.ptr.is_null() && new.ptr.addr() + new.len == m.ptr.addr() {
+                new = Mapping { ptr: new.ptr, len: m.len + new.len, since: larger(&m, &new) };
+                cache.remove(i);
+            }
+        }
+        let len = new.len;
+        if len > MAX_BYTES {
+            return (new, cache.expire(now));
+        }
+        let mut evicted = EMPTY;
+        let slot = match cache.slots.iter().position(|m| m.ptr.is_null()) {
+            Some(slot) if cache.bytes + len <= MAX_BYTES => slot,
+            Some(_) => return (new, cache.expire(now)),
+            None => {
+                let slot = (0..SLOTS).min_by_key(|&i| cache.slots[i].since).unwrap_or(0);
+                evicted = cache.remove(slot);
+                slot
+            }
+        };
         if cache.bytes + len > MAX_BYTES {
-            return new;
+            return (new, evicted);
         }
+        cache.slots[slot] = new;
         cache.bytes += len;
-        if let Some(slot) = cache.slots.iter_mut().find(|m| m.ptr.is_null()) {
-            *slot = new;
-            return EMPTY;
-        }
-        let evicted = core::mem::replace(&mut cache.slots[cache.oldest], new);
-        cache.oldest = (cache.oldest + 1) % SLOTS;
-        cache.bytes -= evicted.len;
-        evicted
+        (evicted, cache.expire(now))
     });
-    if !unwanted.ptr.is_null() {
+    release(unwanted);
+    release(expired);
+}
+
+fn release(m: Mapping) {
+    if !m.ptr.is_null() {
         // SAFETY: owned by us, and no longer in the cache.
-        unsafe { os::unmap(unwanted.ptr, unwanted.len) };
+        unsafe { os::unmap(m.ptr, m.len) };
     }
 }
 
@@ -77,8 +177,5 @@ pub fn clear() {
         cache.bytes = 0;
         core::mem::replace(&mut cache.slots, [EMPTY; SLOTS])
     });
-    for m in slots.iter().filter(|m| !m.ptr.is_null()) {
-        // SAFETY: owned by us, and no longer in the cache.
-        unsafe { os::unmap(m.ptr, m.len) };
-    }
+    slots.into_iter().for_each(release);
 }
