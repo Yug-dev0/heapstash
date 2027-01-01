@@ -8,6 +8,7 @@ mod cache;
 mod heap;
 mod lock;
 mod os;
+mod purge;
 mod segment;
 mod size;
 
@@ -53,7 +54,7 @@ impl FastAlloc {
         let heap = HEAP.get();
         if !heap.is_null() {
             // SAFETY: the heap in thread-local storage belongs to this thread.
-            unsafe { ThreadHeap::collect(heap) };
+            unsafe { ThreadHeap::purge_all(heap) };
         }
         cache::clear();
     }
@@ -118,6 +119,20 @@ fn alloc_large(layout: Layout) -> (*mut u8, bool) {
     }
 }
 
+/// Frees a large allocation. Separate, because with less code in `dealloc` the compiler
+/// builds it right into the places that use it.
+///
+/// # Safety
+/// `ptr` must come from [`alloc_large`] with the same layout, and not be used again.
+#[cold]
+#[inline(never)]
+unsafe fn dealloc_large(ptr: *mut u8, layout: Layout) {
+    if let Some(len) = size::large_len(layout) {
+        // SAFETY: guaranteed by the caller.
+        unsafe { cache::give(ptr, len) };
+    }
+}
+
 // SAFETY: blocks never overlap, and `size` picks one that satisfies the layout.
 unsafe impl GlobalAlloc for FastAlloc {
     #[inline]
@@ -142,10 +157,7 @@ unsafe impl GlobalAlloc for FastAlloc {
         // so it is a block in a segment, or a mapping of the length computed here.
         unsafe {
             if !size::is_small(layout) {
-                if let Some(len) = size::large_len(layout) {
-                    cache::give(ptr, len);
-                }
-                return;
+                return dealloc_large(ptr, layout);
             }
             let segment = Segment::of(ptr);
             let owner = (*segment).heap;

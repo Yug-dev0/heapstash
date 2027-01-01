@@ -2,7 +2,7 @@
 //! calls and page faults. Holds both segments and large allocations.
 //!
 //! Mappings that go unused for a while are returned to the OS. There is no timer
-//! thread: each use of the cache also checks for expired ones.
+//! thread: each use of the cache also checks for expired ones, and so does `purge`.
 
 use core::ptr;
 
@@ -174,6 +174,19 @@ fn release(m: Mapping) {
     if !m.ptr.is_null() {
         // SAFETY: owned by us, and no longer in the cache.
         unsafe { os::unmap(m.ptr, m.len) };
+    }
+}
+
+/// Returns all mappings that have gone unused for too long to the OS.
+pub fn release_expired() {
+    let now = os::now_ms();
+    loop {
+        // One at a time, so that other threads never wait for a system call.
+        let expired = CACHE.with(|cache| cache.expire(now));
+        if expired.ptr.is_null() {
+            return;
+        }
+        release(expired);
     }
 }
 

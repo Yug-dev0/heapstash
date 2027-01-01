@@ -1,7 +1,9 @@
 //! Compares `FastAlloc` with the system allocator, mimalloc and jemalloc.
 //! Run with `cargo bench` in the main package.
 //!
-//! Each workload alternates between the allocators and reports the median run. Peak
+//! Each workload alternates between the allocators and reports the median run, with how
+//! far the middle half of the runs is from it. Small differences within that are noise.
+//! The order changes every round, so that none always runs after the same one. Peak
 //! memory is measured in a child process per allocator, so runs cannot affect it.
 
 use heapstash::FastAlloc;
@@ -14,7 +16,7 @@ use std::thread;
 use std::time::Instant;
 use tikv_jemallocator::Jemalloc;
 
-const RUNS: usize = 7;
+const RUNS: usize = 16;
 
 struct Random(u64);
 impl Random {
@@ -162,16 +164,19 @@ fn time(work: impl Fn() -> usize) -> f64 {
     start.elapsed().as_nanos() as f64 / count as f64
 }
 
-fn median(mut times: Vec<f64>) -> f64 {
+/// The median, and half the range of the middle half in percent of it.
+fn summary(mut times: Vec<f64>) -> String {
     times.sort_by(f64::total_cmp);
-    times[times.len() / 2]
+    let at = |share: f64| times[(times.len() as f64 * share) as usize];
+    let spread = (at(0.75) - at(0.25)) / 2.0 / at(0.5) * 100.0;
+    format!("{:.1} ±{spread:.0}%", at(0.5))
 }
 
 const NAMES: [&str; 4] = ["FastAlloc", "mimalloc", "jemalloc", "system"];
 
 fn row(title: &str, cells: [String; 4]) {
     print!("{title:<32}");
-    cells.iter().for_each(|c| print!("{c:>11}"));
+    cells.iter().for_each(|c| print!("{c:>14}"));
     println!();
 }
 
@@ -181,13 +186,17 @@ macro_rules! compare {
         row("ns per allocation (lower wins)", NAMES.map(String::from));
         $(if $title.contains(&filter) {
             let mut times = [const { Vec::new() }; 4];
-            for _ in 0..RUNS {
-                times[0].push(time(|| $work(&FastAlloc)));
-                times[1].push(time(|| $work(&MiMalloc)));
-                times[2].push(time(|| $work(&Jemalloc)));
-                times[3].push(time(|| $work(&System)));
+            for run in 0..RUNS * 4 {
+                // Shifts by one after each round of four.
+                let which = (run + run / 4) % 4;
+                times[which].push(match which {
+                    0 => time(|| $work(&FastAlloc)),
+                    1 => time(|| $work(&MiMalloc)),
+                    2 => time(|| $work(&Jemalloc)),
+                    _ => time(|| $work(&System)),
+                });
             }
-            row($title, times.map(|t| format!("{:.1}", median(t))));
+            row($title, times.map(summary));
         })*
     }};
 }

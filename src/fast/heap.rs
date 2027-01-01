@@ -16,16 +16,16 @@ use core::alloc::Layout;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
-use super::cache;
 use super::lock::SpinLock;
 use super::os;
-use super::segment::{Block, MAX_IN_SMALL_PAGE, Page, SEGMENT, Segment, kind_of};
+use super::purge::{count_heap, many_threads};
+use super::segment::{Block, KINDS, MAX_IN_SMALL_PAGE, Page, Segment, kind_of};
 use super::size::{CLASSES, block_size, class_for, small_class};
 
 /// Pages of one size class that may have free blocks, tried from the head.
 #[derive(Clone, Copy)]
-struct Bin {
-    head: *mut Page,
+pub struct Bin {
+    pub head: *mut Page,
     tail: *mut Page,
 }
 
@@ -53,10 +53,14 @@ fn candidates(class: usize) -> usize {
 
 #[repr(C)]
 pub struct ThreadHeap {
-    bins: [Bin; CLASSES],
+    pub bins: [Bin; CLASSES],
     /// Segments with unused pages, by kind.
-    segments: [*mut Segment; 2],
-    next_retired: *mut ThreadHeap,
+    pub segments: [*mut Segment; KINDS],
+    pub next_retired: *mut ThreadHeap,
+    /// When empty pages were last purged.
+    pub last_purge: u64,
+    /// Whether the heap has had a segment. The first one is always sparse.
+    started: bool,
     /// Other heaps' blocks, by class. Each stash is a `Page` with no memory of its
     /// own, so that once in a bin it can be allocated from like any other page. Its
     /// `used` counts the room left, which allocating a block does increase.
@@ -67,14 +71,14 @@ pub struct ThreadHeap {
 const HEAP_MAPPING: usize = 64 * 1024;
 const _: () = assert!(size_of::<ThreadHeap>() <= HEAP_MAPPING);
 
-struct Retired(*mut ThreadHeap);
+pub struct Retired(pub *mut ThreadHeap);
 // SAFETY: retired heaps belong to whoever pops them.
 unsafe impl Send for Retired {}
-static RETIRED: SpinLock<Retired> = SpinLock::new(Retired(ptr::null_mut()));
+pub static RETIRED: SpinLock<Retired> = SpinLock::new(Retired(ptr::null_mut()));
 
-/// Classes from here on use medium pages. Those are released as soon as they are empty,
-/// since keeping one per class would hold on to a lot of memory.
-const FIRST_MEDIUM: u32 = class_for(MAX_IN_SMALL_PAGE) as u32 + 1;
+/// Classes from here on use medium pages. An empty one is only kept until the next
+/// [`tick`](ThreadHeap::tick), since one per class adds up to a lot of memory.
+pub const FIRST_MEDIUM: u32 = class_for(MAX_IN_SMALL_PAGE) as u32 + 1;
 
 /// Checks for misuse in debug builds and with the `hardened` feature.
 const CHECKED: bool = cfg!(any(debug_assertions, feature = "hardened"));
@@ -99,6 +103,7 @@ impl ThreadHeap {
         // Fresh mappings are zeroed, which is an empty heap except for the stashes.
         let heap: *mut ThreadHeap = os::map(HEAP_MAPPING, align_of::<ThreadHeap>()).cast();
         if !heap.is_null() {
+            count_heap();
             for class in 0..STASHES {
                 // SAFETY: the new heap is ours, and large enough.
                 unsafe {
@@ -158,6 +163,7 @@ impl ThreadHeap {
             Self::collect_remote(this);
             let mut page = Self::fullest_page(this, class);
             if page.is_null() {
+                Self::tick(this);
                 page = Self::new_page(this, class);
                 if page.is_null() {
                     return ptr::null_mut();
@@ -216,8 +222,8 @@ impl ThreadHeap {
             (*page).used -= 1;
             // Nested because testing everything up front measured 50% slower.
             if (*page).used == 0 || !(*page).queued {
-                // A bin's only small page is kept even when empty: it is likely to be
-                // needed again right away. (Links mean nothing on unqueued pages.)
+                // A bin's only page is kept when empty, as it is likely to be needed again
+                // right away. (Links mean nothing on unqueued pages.) Medium ones tick.
                 let alone = (*page).next.is_null() && (*page).prev.is_null();
                 if !(*page).queued || !alone || (*page).class >= FIRST_MEDIUM {
                     Self::free_slow(this, page);
@@ -234,9 +240,11 @@ impl ThreadHeap {
                 Self::enqueue(this, page);
             }
             let bin = (*this).bins[(*page).class as usize];
-            let medium = (*page).class >= FIRST_MEDIUM;
-            if (*page).used == 0 && (medium || bin.head != bin.tail) {
-                Self::release_page(this, page);
+            if (*page).used == 0 {
+                if bin.head != bin.tail {
+                    Self::release_page(this, page);
+                }
+                Self::tick(this);
             }
         }
     }
@@ -348,13 +356,13 @@ impl ThreadHeap {
                     page = next;
                 }
             }
-            for kind in 0..2 {
+            for kind in 0..KINDS {
                 let mut segment = (*this).segments[kind];
                 while !segment.is_null() {
                     let next = (*segment).next;
                     if Segment::is_empty(segment) {
                         Self::unlink(this, segment, kind);
-                        cache::give(segment.cast(), SEGMENT);
+                        Segment::destroy(segment);
                     }
                     segment = next;
                 }
@@ -367,7 +375,9 @@ impl ThreadHeap {
             let kind = kind_of(class);
             let mut segment = (*this).segments[kind];
             if segment.is_null() {
-                segment = Segment::create(this, kind);
+                let sparse = os::HUGE_PAGES && (many_threads() || !(*this).started);
+                (*this).started = true;
+                segment = Segment::create(this, kind, sparse);
                 if segment.is_null() {
                     return ptr::null_mut();
                 }
@@ -381,7 +391,7 @@ impl ThreadHeap {
         }
     }
 
-    unsafe fn release_page(this: *mut ThreadHeap, page: *mut Page) {
+    pub unsafe fn release_page(this: *mut ThreadHeap, page: *mut Page) {
         unsafe {
             Self::dequeue(this, page);
             let segment = Segment::of(page.cast());
@@ -394,7 +404,7 @@ impl ThreadHeap {
             let alone = (*segment).next.is_null() && (*segment).prev.is_null();
             if Segment::is_empty(segment) && !alone {
                 Self::unlink(this, segment, kind);
-                cache::give(segment.cast(), SEGMENT);
+                Segment::destroy(segment);
             }
         }
     }

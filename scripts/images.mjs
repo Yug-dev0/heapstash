@@ -9,12 +9,12 @@ const THEMES = {
   dark: { bg: "#191919", line: "#474747", ink: "#efefef", soft: "#9c9c9c", free: "#333333", other: "#6b6b6b", blue: "#338ced", wash: "#1b2b3e", orange: "#e76624", warm: "#3a251a" },
 };
 
-// ns per allocation, in the order of NAMES: the middle result of three `cargo bench` runs.
+// ns per allocation, in the order of NAMES: the middle result of five `cargo bench` runs.
 const NAMES = ["FastAlloc", "mimalloc", "jemalloc", "system"];
 const TITLES = ["Allocate + free, 64 B", "Build, then drop 100k", "Random replace, ≤ 1 KiB", "Random replace, ≤ 64 KiB", "8 threads, random replace", "Producer / consumer", "8 threads trading buffers", "Large buffers, ≤ 4 MiB", "Growing to 16 MiB (µs)"];
 const BENCH = {
-  macos: { title: "macOS, Apple M1 Pro", system: "macOS malloc", rows: [[7.3, 7.0, 11.7, 31.6], [8.6, 13.8, 25.4, 25.0], [20.4, 21.7, 27.2, 95.7], [23.2, 38.2, 66.8, 89.3], [3.8, 4.4, 4.7, 26.5], [9.6, 9.6, 15.8, 13.1], [5.4, 24.6, 5.9, 30.7], [112, 486, 251, 145], [34.9, 46.3, 90.4, 46.7]] },
-  linux: { title: "Linux (ARM64, in Docker), Apple M1 Pro", system: "glibc malloc", rows: [[9.4, 12.7, 9.4, 10.8], [12.7, 18.4, 18.5, 39.5], [22.1, 23.3, 25.8, 38.9], [24.0, 45.6, 92.6, 92.2], [4.6, 4.9, 4.8, 6.9], [19.0, 13.7, 41.7, 64.8], [7.9, 25.2, 7.4, 48.4], [96.0, 337, 257, 312], [44.6, 288.6, 299.0, 16.3]] },
+  macos: { title: "macOS, Apple M1 Pro", system: "macOS malloc", rows: [[7.8, 7.4, 11.7, 31.6], [8.2, 13.8, 25.5, 25.0], [19.0, 18.4, 25.4, 100.1], [21.5, 32.8, 61.5, 85.5], [3.9, 4.2, 5.1, 31.9], [9.5, 12.8, 16.5, 14.8], [5.2, 24.6, 5.7, 33.4], [86.0, 437, 222.5, 124.5], [48.1, 48.7, 102.0, 55.9]] },
+  linux: { title: "Linux (ARM64, in Docker), Apple M1 Pro", system: "glibc malloc", rows: [[6.6, 12.8, 9.4, 10.9], [9.9, 20.4, 21.8, 43.9], [23.4, 27.4, 26.9, 54.9], [26.7, 40.9, 87.3, 92.4], [5.2, 5.6, 5.8, 8.8], [24.0, 19.8, 41.5, 60.8], [8.9, 27.9, 9.3, 53.2], [103.8, 337, 255, 327], [33.2, 285.1, 294.8, 20.2]] },
 };
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
@@ -131,7 +131,7 @@ function layout(t) {
   const X = 32, full = W - 64;
   const zoom = (x1, x2, y1, y2) => `<path d="M${x1} ${y1}L${X} ${y2}H${X + full}L${x2} ${y1}z" fill="${t.blue}" opacity="0.1"/>`;
   let s = text(X, 42, "Inside a segment", { size: 20, weight: 600 });
-  s += text(X, 80, "Segment: 4 MiB", { size: 15, weight: 600 }) + text(X + full, 80, "128 pages of 32 KiB (8 of 512 KiB for blocks over 4 KiB)", { size: 13, fill: t.soft, anchor: "end" });
+  s += text(X, 80, "Segment: 4 MiB", { size: 15, weight: 600 }) + text(X + full, 80, "128 pages of 32 KiB (fewer, larger ones for blocks over 4 KiB)", { size: 13, fill: t.soft, anchor: "end" });
   const step = full / 64;
   for (let i = 0; i < 128; i++) {
     const on = i === 74;
