@@ -17,6 +17,9 @@
 - [x] Growing large buffers on Linux without copying (`mremap`)
 - [x] Growing large buffers into cached memory that follows them
 - [x] Unused cached memory returned to the OS after about 20 ms
+- [x] Empty pages give their memory back after 20 to 40 ms
+- [x] Running threads clean up after threads that have exited
+- [x] Huge pages on Linux only where they do not waste memory
 - [x] `trim()` to return unused memory to the OS
 - [x] `hardened` feature: invalid pointer and many double free checks in release builds
 
@@ -33,6 +36,7 @@
 - [x] Clippy: no warnings
 - [x] Benchmarks against mimalloc, jemalloc and the system malloc (`cargo bench`)
 - [x] Real programs: Typst, Tokei and ripgrep, with identical output
+- [x] A test server: 5 minutes and 4.8 million requests per allocator
 
 ### Release
 - [x] License: MIT or Apache-2.0
@@ -41,8 +45,8 @@
 
 ## Not done
 - [ ] Benchmarks on an Intel/AMD machine
-- [ ] Return unused memory to the OS when the program is idle
+- [ ] Return unused memory to the OS when the program is completely idle
 - [ ] Faster buffer growth with many threads on Linux
 - [ ] Windows support for `FastAlloc`
 - [ ] Publish on crates.io
-- [ ] Try it in a long-running server
+- [ ] Try it in a real server for days
