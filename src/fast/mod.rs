@@ -33,7 +33,7 @@ use segment::Segment;
 /// Allocating, and freeing on the thread that allocated, take no locks or atomic
 /// operations in the common case. Freeing from another thread is lock-free, and the
 /// freeing thread can reuse small blocks itself.
-/// Requests over 128 KiB get their own memory mapping.
+/// Requests over 256 KiB get their own memory mapping.
 ///
 /// A thread keeps up to 1.5 MiB of small blocks it freed for other threads, until it
 /// reuses them, exits or calls [`trim`](Self::trim). As with most allocators, a forked child of a multi-threaded process should
@@ -204,8 +204,11 @@ unsafe impl GlobalAlloc for FastAlloc {
 /// size of any supported system.
 const MIN_PAGE: usize = 4096;
 
-/// Tries to resize a large allocation without copying it. Returns null, leaving the
-/// allocation as it was, if that is not possible or not worthwhile.
+/// Above this size, a growing allocation is remapped rather than copied.
+const MAX_COPY: usize = 4 * 1024 * 1024;
+
+/// Tries to resize a large allocation without mapping new memory. Returns null,
+/// leaving the allocation as it was, if that is not possible or not worthwhile.
 ///
 /// # Safety
 /// `ptr` must be a large allocation made with `old`. If the result is not null, it
@@ -218,10 +221,23 @@ unsafe fn resize_large(ptr: *mut u8, old: Layout, new: Layout) -> *mut u8 {
     // SAFETY: the mapping is `old` bytes long, and a shrunk tail is no longer used.
     unsafe {
         if new > old {
+            if cache::extend(ptr, old, new) {
+                return ptr;
+            }
+            // Copying to memory that is ready for use beats remapping, unless there is
+            // a lot to copy: the kernel makes threads that change mappings wait.
+            if new <= MAX_COPY {
+                let moved = cache::take_cached(new, align);
+                if !moved.is_null() {
+                    ptr::copy_nonoverlapping(ptr, moved, old);
+                    cache::give(ptr, old);
+                    return moved;
+                }
+            }
             return if align <= MIN_PAGE { os::grow(ptr, old, new) } else { ptr::null_mut() };
         }
         if new < old {
-            os::unmap(ptr.add(new), old - new);
+            cache::give(ptr.add(new), old - new);
         }
     }
     ptr

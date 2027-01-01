@@ -4,7 +4,7 @@
 use core::alloc::Layout;
 
 /// Requests above this get their own memory mapping.
-pub const MAX_SMALL: usize = 128 * 1024;
+pub const MAX_SMALL: usize = 256 * 1024;
 pub const CLASSES: usize = class_for(MAX_SMALL) + 1;
 
 /// Mapping sizes are multiples of this, which covers every common OS page size.
@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn aligned_classes_are_aligned() {
-        for shift in 0..=17 {
+        for shift in 0..=18 {
             for size in (0..=MAX_SMALL).step_by(61) {
                 let class = small_class(Layout::from_size_align(size, 1 << shift).unwrap()).unwrap();
                 assert!(block_size(class) >= size);

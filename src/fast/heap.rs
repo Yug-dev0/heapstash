@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicPtr, Ordering};
 use super::cache;
 use super::lock::SpinLock;
 use super::os;
-use super::segment::{Block, Page, SEGMENT, Segment, kind_of};
+use super::segment::{Block, MAX_IN_SMALL_PAGE, Page, SEGMENT, Segment, kind_of};
 use super::size::{CLASSES, block_size, class_for, small_class};
 
 /// Pages of one size class that may have free blocks, tried from the head.
@@ -45,6 +45,12 @@ fn stash_limit(class: usize) -> u32 {
     (64 * 1024 / block_size(class)).min(256) as u32
 }
 
+/// How many pages to choose from when the current one has no free blocks left. Pages
+/// of small blocks hold little memory each, so for those the search is not worth it.
+fn candidates(class: usize) -> usize {
+    if block_size(class) >= 1024 { 4 } else { 1 }
+}
+
 #[repr(C)]
 pub struct ThreadHeap {
     bins: [Bin; CLASSES],
@@ -65,6 +71,10 @@ struct Retired(*mut ThreadHeap);
 // SAFETY: retired heaps belong to whoever pops them.
 unsafe impl Send for Retired {}
 static RETIRED: SpinLock<Retired> = SpinLock::new(Retired(ptr::null_mut()));
+
+/// Classes from here on use medium pages. Those are released as soon as they are empty,
+/// since keeping one per class would hold on to a lot of memory.
+const FIRST_MEDIUM: u32 = class_for(MAX_IN_SMALL_PAGE) as u32 + 1;
 
 /// Checks for misuse in debug builds and with the `hardened` feature.
 const CHECKED: bool = cfg!(any(debug_assertions, feature = "hardened"));
@@ -146,21 +156,49 @@ impl ThreadHeap {
                 }
             }
             Self::collect_remote(this);
-            loop {
-                let page = (*this).bins[class].head;
+            let mut page = Self::fullest_page(this, class);
+            if page.is_null() {
+                page = Self::new_page(this, class);
                 if page.is_null() {
-                    let page = Self::new_page(this, class);
-                    if page.is_null() {
-                        return ptr::null_mut();
+                    return ptr::null_mut();
+                }
+                Self::enqueue_first(this, page);
+            }
+            if (*page).free.is_null() {
+                Page::extend(page);
+            }
+            Self::pop(page)
+        }
+    }
+
+    /// Picks the page to allocate from next, and puts it first in its bin. Null if all
+    /// pages are full. Using the fullest of a few pages gives the others time to become
+    /// empty, so that their memory can serve other sizes.
+    unsafe fn fullest_page(this: *mut ThreadHeap, class: usize) -> *mut Page {
+        unsafe {
+            let mut best: *mut Page = ptr::null_mut();
+            let mut page = (*this).bins[class].head;
+            let mut left = candidates(class);
+            while !page.is_null() && left > 0 {
+                let next = (*page).next;
+                if !(*page).free.is_null() || Page::can_extend(page) {
+                    // Blocks that were used before come first: their memory is in use.
+                    let rank = |p: *mut Page| (!(*p).free.is_null(), (*p).used);
+                    if best.is_null() || rank(page) > rank(best) {
+                        best = page;
                     }
-                    Self::enqueue(this, page);
-                } else if !(*page).free.is_null() || Page::extend(page) {
-                    return Self::pop(page);
+                    left -= 1;
                 } else {
                     // Full. The next block freed in it puts it back in the bin.
                     Self::dequeue(this, page);
                 }
+                page = next;
             }
+            if !best.is_null() && (*this).bins[class].head != best {
+                Self::dequeue(this, best);
+                Self::enqueue_first(this, best);
+            }
+            best
         }
     }
 
@@ -178,10 +216,10 @@ impl ThreadHeap {
             (*page).used -= 1;
             // Nested because testing everything up front measured 50% slower.
             if (*page).used == 0 || !(*page).queued {
-                // A bin's only page is kept even when empty: it is likely to be
+                // A bin's only small page is kept even when empty: it is likely to be
                 // needed again right away. (Links mean nothing on unqueued pages.)
                 let alone = (*page).next.is_null() && (*page).prev.is_null();
-                if !(*page).queued || !alone {
+                if !(*page).queued || !alone || (*page).class >= FIRST_MEDIUM {
                     Self::free_slow(this, page);
                 }
             }
@@ -196,7 +234,8 @@ impl ThreadHeap {
                 Self::enqueue(this, page);
             }
             let bin = (*this).bins[(*page).class as usize];
-            if (*page).used == 0 && bin.head != bin.tail {
+            let medium = (*page).class >= FIRST_MEDIUM;
+            if (*page).used == 0 && (medium || bin.head != bin.tail) {
                 Self::release_page(this, page);
             }
         }

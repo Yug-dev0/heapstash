@@ -14,7 +14,7 @@
 
 </div>
 
-Every `Vec`, `String` and `Box` asks a **memory allocator** for space and gives it back later. Programs do this millions of times, so a faster allocator can speed up a whole program without changing the rest of its code. How much depends on the program: [three real ones](#in-real-programs) ran 0–6% faster than with the macOS allocator.
+Every `Vec`, `String` and `Box` asks a **memory allocator** for space and gives it back later. Programs do this millions of times, so a faster allocator can speed up a whole program without changing the rest of its code. How much depends on the program: [three real ones](#in-real-programs) ran 0–5% faster than with the macOS allocator.
 
 `heapstash` is an allocator for Rust with no C code. It comes in three sizes:
 
@@ -100,23 +100,23 @@ Three well-known Rust programs, each built with four different allocators. Times
 
 | Program | FastAlloc | mimalloc | jemalloc | macOS malloc |
 |---|--:|--:|--:|--:|
-| [Typst](https://github.com/typst/typst), making a 244-page PDF | **1,926** | 1,986 | 2,004 | 2,049 |
-| [Tokei](https://github.com/XAMPPRocky/tokei), counting lines of code | 1,053 | **1,050** | 1,079 | 1,114 |
-| [ripgrep](https://github.com/BurntSushi/ripgrep), search with many matches | 890 | 893 | 886 | **882** |
-| ripgrep, search with few matches | 824 | 825 | 824 | **819** |
+| [Typst](https://github.com/typst/typst), making a 244-page PDF | **2,029** | 2,086 | 2,114 | 2,133 |
+| [Tokei](https://github.com/XAMPPRocky/tokei), counting lines of code | 1,055 | **1,041** | 1,065 | 1,074 |
+| [ripgrep](https://github.com/BurntSushi/ripgrep), search with many matches | 898 | **897** | 900 | 899 |
+| ripgrep, search with few matches | 912 | 913 | 914 | **904** |
 
 Peak memory in MiB, where lower is also better:
 
 | Program | FastAlloc | mimalloc | jemalloc | macOS malloc |
 |---|--:|--:|--:|--:|
-| Typst | 690 | 683 | 636 | **635** |
-| Tokei | 130 | 157 | 137 | **110** |
-| ripgrep, many matches | 39 | 41 | 37 | **31** |
-| ripgrep, few matches | 27 | 28 | 26 | **21** |
+| Typst | **622** | 683 | 636 | 635 |
+| Tokei | **104** | 159 | 136 | 110 |
+| ripgrep, many matches | 37.5 | 40.6 | 37.0 | **31.1** |
+| ripgrep, few matches | 26.1 | 28.0 | 25.5 | **20.7** |
 
-- **Typst** ran 6% faster than with the macOS allocator, and **Tokei** about 5% faster, though Tokei's times varied a lot between runs.
+- **Typst** ran 5% faster than with the macOS allocator, and **Tokei** about 2% faster, which is close to the difference between runs.
 - **ripgrep** showed no real difference. It spends little of its time allocating.
-- **Memory use was 9–26% higher** than with the macOS allocator.
+- **Memory use was the lowest of all four in Typst and Tokei.** In ripgrep, which uses little memory, it was 21–26% higher than with the macOS allocator.
 - **The output was identical** with all four allocators.
 
 <details>
@@ -130,14 +130,14 @@ Each time is the median of 15 runs on an Apple M1 Pro with macOS, switching betw
 
 These tests do almost nothing except allocate, so the differences are much larger than in a real program. `FastAlloc` is compared with [mimalloc](https://github.com/microsoft/mimalloc), [jemalloc](https://github.com/jemalloc/jemalloc) and the allocator built into each system.
 
-**On macOS** it is the fastest, or within 2% of the fastest, in all nine tests:
+**On macOS** it is the fastest, tied, or within 5% of the fastest in all nine tests:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-macos-dark.svg">
   <img src="docs/images/bench-macos-light.svg" alt="Bar charts of nine benchmarks on macOS. The same numbers are in the table below." width="880">
 </picture>
 
-**On Linux** it is the fastest or tied in five of the nine:
+**On Linux** it is the fastest or tied in six of the nine, and second in the rest:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-linux-dark.svg">
@@ -147,9 +147,9 @@ These tests do almost nothing except allocate, so the differences are much large
 Where it loses on Linux:
 
 - **Producer/consumer:** mimalloc takes about 30% less time.
-- **Growing one buffer to 16 MiB:** glibc is about 5 times faster.
-- **Peak memory:** it uses about 15% more than glibc.
-- **Two other tests:** jemalloc is slightly faster at 64-byte blocks and at trading buffers.
+- **Growing one buffer to 16 MiB:** glibc is almost 3 times faster.
+- **Peak memory:** it uses about 9% more than glibc.
+- **Trading buffers:** jemalloc is about 6% faster.
 
 <details>
 <summary><b>All the numbers, including peak memory</b></summary>
@@ -160,35 +160,35 @@ Times are nanoseconds per allocation, or microseconds where marked. Lower is bet
 
 | Test | FastAlloc | mimalloc | jemalloc | macOS malloc |
 |---|--:|--:|--:|--:|
-| Allocate + free, 64 B | 7.1 | **7.0** | 11.7 | 31.6 |
-| Build, then drop 100k blocks | **8.3** | 13.7 | 25.4 | 25.0 |
-| Random replace, up to 1 KiB | **21.9** | **21.9** | 27.0 | 103.5 |
-| Random replace, up to 64 KiB | **21.4** | 39.0 | 67.1 | 84.9 |
-| 8 threads, random replace | **4.5** | 4.7 | 5.0 | 26.0 |
-| Producer / consumer | **9.2** | 10.4 | 15.7 | 13.9 |
-| 8 threads trading buffers | **5.5** | 24.4 | 5.7 | 31.5 |
-| Large buffers, up to 4 MiB | **82.1** | 467 | 249 | 133 |
-| Growing a buffer to 16 MiB (µs) | **46.3** | 46.6 | 95.5 | 48.6 |
-| Peak memory, 8 threads (MiB) | 228 | 226 | **221** | 493 |
+| Allocate + free, 64 B | 7.3 | **7.0** | 11.7 | 31.6 |
+| Build, then drop 100k blocks | **8.6** | 13.8 | 25.4 | 25.0 |
+| Random replace, up to 1 KiB | **20.4** | 21.7 | 27.2 | 95.7 |
+| Random replace, up to 64 KiB | **23.2** | 38.2 | 66.8 | 89.3 |
+| 8 threads, random replace | **3.8** | 4.4 | 4.7 | 26.5 |
+| Producer / consumer | **9.6** | **9.6** | 15.8 | 13.1 |
+| 8 threads trading buffers | **5.4** | 24.6 | 5.9 | 30.7 |
+| Large buffers, up to 4 MiB | **112** | 486 | 251 | 145 |
+| Growing a buffer to 16 MiB (µs) | **34.9** | 46.3 | 90.4 | 46.7 |
+| Peak memory, 8 threads (MiB) | **221** | 226 | 222 | 507 |
 
 **Linux**
 
 | Test | FastAlloc | mimalloc | jemalloc | glibc malloc |
 |---|--:|--:|--:|--:|
-| Allocate + free, 64 B | 9.6 | 12.8 | **9.5** | 10.8 |
-| Build, then drop 100k blocks | **12.8** | 18.6 | 18.2 | 39.7 |
-| Random replace, up to 1 KiB | **22.9** | **22.9** | 26.9 | 39.1 |
-| Random replace, up to 64 KiB | **28.6** | 45.0 | 91.8 | 92.7 |
-| 8 threads, random replace | **4.4** | 4.8 | 5.1 | 7.2 |
-| Producer / consumer | 19.1 | **13.1** | 42.0 | 65.0 |
-| 8 threads trading buffers | 7.9 | 25.7 | **7.2** | 48.8 |
-| Large buffers, up to 4 MiB | **98.8** | 330 | 288 | 315 |
-| Growing a buffer to 16 MiB (µs) | 94.8 | 280.9 | 277.1 | **19.3** |
-| Peak memory, 8 threads (MiB) | 243 | 234 | 243 | **211** |
+| Allocate + free, 64 B | **9.4** | 12.7 | **9.4** | 10.8 |
+| Build, then drop 100k blocks | **12.7** | 18.4 | 18.5 | 39.5 |
+| Random replace, up to 1 KiB | **22.1** | 23.3 | 25.8 | 38.9 |
+| Random replace, up to 64 KiB | **24.0** | 45.6 | 92.6 | 92.2 |
+| 8 threads, random replace | **4.6** | 4.9 | 4.8 | 6.9 |
+| Producer / consumer | 19.0 | **13.7** | 41.7 | 64.8 |
+| 8 threads trading buffers | 7.9 | 25.2 | **7.4** | 48.4 |
+| Large buffers, up to 4 MiB | **96.0** | 337 | 257 | 312 |
+| Growing a buffer to 16 MiB (µs) | 44.6 | 288.6 | 299.0 | **16.3** |
+| Peak memory, 8 threads (MiB) | 229 | 235 | 243 | **211** |
 
 </details>
 
-**Read these with care.** The small tests were written for this project, and `FastAlloc` was tuned using them. Each of their numbers is the median of 7 runs on one Apple M1 Pro, with Linux running in Docker. Part of the lead on large buffers comes from keeping up to 128 MiB of freed memory ready for reuse. Measure your own program before you choose.
+**Read these with care.** The small tests were written for this project, and `FastAlloc` was tuned using them. Each number is the middle result of three benchmark runs on one Apple M1 Pro, with Linux running in Docker. Part of the lead on large buffers comes from keeping freed memory ready for reuse for a short time. Measure your own program before you choose.
 
 To run them yourself (this also builds mimalloc and jemalloc, so you need a C compiler):
 
@@ -230,7 +230,7 @@ It is simple and wastes little memory, but it has to search the list, and all th
   <img src="docs/images/request-light.svg" alt="A request first tries the thread's own free list, then blocks already freed, then a new page from the shared cache or the operating system." width="880">
 </picture>
 
-Requests are rounded up to one of 89 block sizes. Above 128 bytes, rounding wastes at most 12.5% of a block.
+Requests are rounded up to one of 97 block sizes. Above 128 bytes, rounding wastes at most 12.5% of a block.
 
 ### Finding the owner of a block
 
@@ -289,10 +289,10 @@ println!("{} bytes of address space in use", alloc.mapped_bytes());
 
 This is a young project, and it has not been used in production yet. If you need something proven today, use mimalloc or jemalloc.
 
-- **It uses more memory than the system allocator** in most of the tests above.
+- **Several threads growing buffers at once is slow on Linux.** In an extra test with 8 threads growing buffers to 1 MiB, jemalloc was about 6 times faster and glibc about 15 times.
 - **Speed is measured only on an Apple M1 Pro.** The tests also pass on Intel/AMD Linux, but its speed there has not been measured.
 - **No Windows support** for `FastAlloc`. `Heap` and `FreeList` do not depend on the operating system.
-- **Unused memory is not returned on a timer.** Up to 128 MiB stays cached until you call `trim()`, and each thread can hold up to 1.5 MiB of other threads' blocks.
+- **An idle program can hold on to unused memory.** Cached memory goes back to the system after about 20 ms, but only when the program next uses the cache. Until then up to 128 MiB can stay, unless you call `trim()`. Each thread can also hold up to 1.5 MiB of other threads' blocks.
 - **After `fork()` in a multi-threaded program**, the child should only call `exec`. Most allocators have this limit.
 
 [`CHECKLIST.md`](CHECKLIST.md) lists what is done and what is left.
