@@ -33,7 +33,7 @@ use segment::Segment;
 /// Allocating, and freeing on the thread that allocated, take no locks or atomic
 /// operations in the common case. Freeing from another thread is lock-free, and the
 /// freeing thread can reuse small blocks itself.
-/// Requests over 128 KiB get their own memory mapping.
+/// Requests over 256 KiB get their own memory mapping.
 ///
 /// A thread keeps up to 1.5 MiB of small blocks it freed for other threads, until it
 /// reuses them, exits or calls [`trim`](Self::trim). As with most allocators, a forked child of a multi-threaded process should

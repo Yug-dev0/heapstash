@@ -9,12 +9,12 @@ const THEMES = {
   dark: { bg: "#191919", line: "#474747", ink: "#efefef", soft: "#9c9c9c", free: "#333333", other: "#6b6b6b", blue: "#338ced", wash: "#1b2b3e", orange: "#e76624", warm: "#3a251a" },
 };
 
-// ns per allocation, in the order of NAMES: medians from `cargo bench`.
+// ns per allocation, in the order of NAMES: the middle result of three `cargo bench` runs.
 const NAMES = ["FastAlloc", "mimalloc", "jemalloc", "system"];
 const TITLES = ["Allocate + free, 64 B", "Build, then drop 100k", "Random replace, ≤ 1 KiB", "Random replace, ≤ 64 KiB", "8 threads, random replace", "Producer / consumer", "8 threads trading buffers", "Large buffers, ≤ 4 MiB", "Growing to 16 MiB (µs)"];
 const BENCH = {
-  macos: { title: "macOS, Apple M1 Pro", system: "macOS malloc", rows: [[7.1, 7.0, 11.7, 31.6], [8.3, 13.7, 25.4, 25.0], [21.9, 21.9, 27.0, 103.5], [21.4, 39.0, 67.1, 84.9], [4.5, 4.7, 5.0, 26.0], [9.2, 10.4, 15.7, 13.9], [5.5, 24.4, 5.7, 31.5], [82.1, 467, 249, 133], [46.3, 46.6, 95.5, 48.6]] },
-  linux: { title: "Linux (ARM64, in Docker), Apple M1 Pro", system: "glibc malloc", rows: [[9.6, 12.8, 9.5, 10.8], [12.8, 18.6, 18.2, 39.7], [22.9, 22.9, 26.9, 39.1], [28.6, 45.0, 91.8, 92.7], [4.4, 4.8, 5.1, 7.2], [19.1, 13.1, 42.0, 65.0], [7.9, 25.7, 7.2, 48.8], [98.8, 330, 288, 315], [94.8, 280.9, 277.1, 19.3]] },
+  macos: { title: "macOS, Apple M1 Pro", system: "macOS malloc", rows: [[7.3, 7.0, 11.7, 31.6], [8.6, 13.8, 25.4, 25.0], [20.4, 21.7, 27.2, 95.7], [23.2, 38.2, 66.8, 89.3], [3.8, 4.4, 4.7, 26.5], [9.6, 9.6, 15.8, 13.1], [5.4, 24.6, 5.9, 30.7], [112, 486, 251, 145], [34.9, 46.3, 90.4, 46.7]] },
+  linux: { title: "Linux (ARM64, in Docker), Apple M1 Pro", system: "glibc malloc", rows: [[9.4, 12.7, 9.4, 10.8], [12.7, 18.4, 18.5, 39.5], [22.1, 23.3, 25.8, 38.9], [24.0, 45.6, 92.6, 92.2], [4.6, 4.9, 4.8, 6.9], [19.0, 13.7, 41.7, 64.8], [7.9, 25.2, 7.4, 48.4], [96.0, 337, 257, 312], [44.6, 288.6, 299.0, 16.3]] },
 };
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
@@ -109,14 +109,14 @@ function request(t) {
   const blue = { fill: t.wash, stroke: t.blue }, warm = { fill: t.warm, stroke: t.orange };
   let s = text(32, 42, "Where your memory comes from", { size: 20, weight: 600 });
   s += card(330, 66, 220, 64, "Your code", ["Vec, String, Box, HashMap…"]);
-  s += arrow("M330 98H210V164") + text(198, 150, "128 KiB or less", { size: 13, anchor: "end" });
-  s += arrow("M550 98H710V164") + text(722, 150, "Over 128 KiB", { size: 13 });
+  s += arrow("M330 98H210V164") + text(198, 150, "256 KiB or less", { size: 13, anchor: "end" });
+  s += arrow("M550 98H710V164") + text(722, 150, "Over 256 KiB", { size: 13 });
   s += card(40, 170, 480, 86, "1. This thread's own free list", ["Take the first block of the right size.", "No locks and no atomic operations. This is the usual case."], blue);
   s += arrow("M280 256V290") + text(292, 279, "List empty", { size: 13, fill: t.soft });
   s += card(40, 296, 480, 86, "2. Blocks already freed", ["Reuse blocks this thread freed for other threads,", "then collect its own blocks that other threads gave back."]);
   s += arrow("M280 382V416") + text(292, 405, "Still none", { size: 13, fill: t.soft });
   s += card(40, 422, 480, 68, "3. A new page", ["Cut a fresh page into equal blocks."]);
-  s += arrow("M520 456H574") + card(580, 422, 260, 68, "Shared cache", ["Up to 128 MiB kept for reuse"], warm);
+  s += arrow("M520 456H574") + card(580, 422, 260, 68, "Shared cache", ["Kept briefly for reuse"], warm);
   s += arrow("M710 238V416");
   s += card(580, 170, 260, 68, "Its own mapping", ["No size classes involved"]);
   s += arrow("M710 490V524") + text(722, 513, "Cache has no match", { size: 13, fill: t.soft });
@@ -131,15 +131,15 @@ function layout(t) {
   const X = 32, full = W - 64;
   const zoom = (x1, x2, y1, y2) => `<path d="M${x1} ${y1}L${X} ${y2}H${X + full}L${x2} ${y1}z" fill="${t.blue}" opacity="0.1"/>`;
   let s = text(X, 42, "Inside a segment", { size: 20, weight: 600 });
-  s += text(X, 80, "Segment: 4 MiB", { size: 15, weight: 600 }) + text(X + full, 80, "64 pages of 64 KiB (8 of 512 KiB for blocks over 8 KiB)", { size: 13, fill: t.soft, anchor: "end" });
-  const step = full / 32;
-  for (let i = 0; i < 64; i++) {
-    const on = i === 37;
-    s += rect(X + (i % 32) * step, 92 + (i >> 5) * 26, step - 2, 24, on ? t.blue : i === 0 ? t.orange : t.free, { r: 3 });
+  s += text(X, 80, "Segment: 4 MiB", { size: 15, weight: 600 }) + text(X + full, 80, "128 pages of 32 KiB (8 of 512 KiB for blocks over 4 KiB)", { size: 13, fill: t.soft, anchor: "end" });
+  const step = full / 64;
+  for (let i = 0; i < 128; i++) {
+    const on = i === 74;
+    s += rect(X + (i % 64) * step, 92 + (i >> 6) * 26, step - 2, 24, on ? t.blue : i === 0 ? t.orange : t.free, { r: 3 });
   }
-  const px = X + 5 * step;
+  const px = X + 10 * step;
   s += zoom(px, px + step - 2, 143, 210);
-  s += text(X, 200, "Page: 64 KiB", { size: 15, weight: 600 }) + text(X + full, 200, "Every block in a page is the same size", { size: 13, fill: t.soft, anchor: "end" });
+  s += text(X, 200, "Page: 32 KiB", { size: 15, weight: 600 }) + text(X + full, 200, "Every block in a page is the same size", { size: 13, fill: t.soft, anchor: "end" });
   const used = [0, 1, 3, 4, 6, 8, 9], w = full / 12;
   for (let i = 0; i < 12; i++) s += rect(X + i * w, 212, w - 2, 40, used.includes(i) ? t.blue : t.free);
   const mid = (i) => X + i * w + w / 2;

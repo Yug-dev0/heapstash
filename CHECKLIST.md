@@ -13,8 +13,10 @@
 - [x] Lock-free frees between threads
 - [x] Reuse of small blocks freed for other threads
 - [x] Heaps of exited threads adopted by new threads
-- [x] Separate mappings for requests over 128 KiB, with a cache for reuse
+- [x] Separate mappings for requests over 256 KiB, with a cache for reuse
 - [x] Growing large buffers on Linux without copying (`mremap`)
+- [x] Growing large buffers into cached memory that follows them
+- [x] Unused cached memory returned to the OS after about 20 ms
 - [x] `trim()` to return unused memory to the OS
 - [x] `hardened` feature: invalid pointer and many double free checks in release builds
 
@@ -39,8 +41,8 @@
 
 ## Not done
 - [ ] Benchmarks on an Intel/AMD machine
-- [ ] Return unused memory to the OS automatically
+- [ ] Return unused memory to the OS when the program is idle
+- [ ] Faster buffer growth with many threads on Linux
 - [ ] Windows support for `FastAlloc`
 - [ ] Publish on crates.io
-- [ ] Use less memory
 - [ ] Try it in a long-running server
