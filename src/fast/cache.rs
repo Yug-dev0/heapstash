@@ -66,6 +66,12 @@ impl Cache {
 /// Returns `len` bytes aligned to `align`, and whether they are known to be zero.
 /// The pointer is null when the OS is out of memory.
 pub fn take(len: usize, align: usize) -> (*mut u8, bool) {
+    let cached = take_cached(len, align);
+    if cached.is_null() { (os::map(len, align), true) } else { (cached, false) }
+}
+
+/// Like [`take`], but null if the cache has no suitable mapping.
+pub fn take_cached(len: usize, align: usize) -> *mut u8 {
     let now = os::now_ms();
     let (found, expired) = CACHE.with(|cache| {
         let mut best: Option<usize> = None;
@@ -98,7 +104,7 @@ pub fn take(len: usize, align: usize) -> (*mut u8, bool) {
         (found, cache.expire(now))
     });
     release(expired);
-    if found.is_null() { (os::map(len, align), true) } else { (found, false) }
+    found
 }
 
 /// Grows an allocation into cached memory that happens to follow it. Returns false,
@@ -178,4 +184,37 @@ pub fn clear() {
         core::mem::replace(&mut cache.slots, [EMPTY; SLOTS])
     });
     slots.into_iter().for_each(release);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One test, because the cache is shared by the whole process.
+    #[test]
+    fn splits_extends_joins_and_expires() {
+        const MIB: usize = 1 << 20;
+        clear();
+        let (p, zeroed) = take(8 * MIB, STEP);
+        assert!(zeroed && !p.is_null());
+        // SAFETY: each range given back is owned here, and not used afterwards.
+        unsafe {
+            give(p, 8 * MIB);
+            assert_eq!(take(MIB, STEP), (p, false), "cut from the front");
+            assert!(extend(p, MIB, 3 * MIB), "the rest follows it");
+            assert!(!extend(p, 3 * MIB, 9 * MIB), "too little is left");
+            give(p, 3 * MIB);
+            assert_eq!(take(8 * MIB, STEP), (p, false), "joined up again");
+            give(p, 8 * MIB);
+
+            // The next use of the cache after a while returns unused memory.
+            let before = os::mapped_bytes();
+            std::thread::sleep(std::time::Duration::from_millis(3 * MAX_AGE_MS));
+            assert!(!extend(p, 8 * MIB, 9 * MIB));
+            let (q, _) = take(STEP, 2 * 4 * MIB);
+            assert!(os::mapped_bytes() < before);
+            give(q, STEP);
+        }
+        clear();
+    }
 }

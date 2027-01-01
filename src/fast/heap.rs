@@ -216,7 +216,7 @@ impl ThreadHeap {
             (*page).used -= 1;
             // Nested because testing everything up front measured 50% slower.
             if (*page).used == 0 || !(*page).queued {
-                // A bin's only page is kept even when empty: it is likely to be
+                // A bin's only small page is kept even when empty: it is likely to be
                 // needed again right away. (Links mean nothing on unqueued pages.)
                 let alone = (*page).next.is_null() && (*page).prev.is_null();
                 if !(*page).queued || !alone || (*page).class >= FIRST_MEDIUM {

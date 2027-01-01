@@ -254,3 +254,29 @@ fn shrunk_blocks_do_not_break_alignment() {
     .join()
     .unwrap();
 }
+
+/// Large buffers of many threads are cut from, grown into and joined up in the same
+/// cached memory. `Buf` notices if any two ever overlap.
+#[test]
+fn threads_resizing_large_buffers() {
+    thread::scope(|s| {
+        for id in 1..=6u64 {
+            s.spawn(move || {
+                let mut random = Random(id * 0x9E37_79B9);
+                let mut live: Vec<Buf> = Vec::new();
+                for step in 0..400 {
+                    let size = (200 + random.below(1800)) * 1024;
+                    match random.below(4) {
+                        0 | 1 if live.len() < 6 => live.push(Buf::new(layout(size, 8), step as u8)),
+                        2 if !live.is_empty() => drop(live.swap_remove(random.below(live.len()))),
+                        _ if !live.is_empty() => {
+                            let i = random.below(live.len());
+                            live[i].resize(size);
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+    });
+}
