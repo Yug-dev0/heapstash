@@ -160,7 +160,8 @@ fn stress(seed: u64) {
             assert_eq!(free + used, SIZE);
         }
 
-        assert!(failures > 0, "the test should also reach out-of-memory");
+        // The shorter Miri run is over before memory fills up.
+        assert!(failures > 0 || cfg!(miri), "the test should also reach out-of-memory");
         for a in live {
             assert!(a.bytes().iter().all(|&b| b == a.tag));
             unsafe { list.dealloc(a.ptr, a.layout) };

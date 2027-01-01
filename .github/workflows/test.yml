@@ -72,7 +72,8 @@ jobs:
       - run: rustup toolchain install nightly --no-self-update
       - run: cargo +nightly test --tests --target aarch64-apple-darwin
         env:
-          RUSTFLAGS: -Zsanitizer=thread
+          # The prebuilt std is not instrumented, which newer compilers reject by default.
+          RUSTFLAGS: -Zsanitizer=thread -Cunsafe-allow-abi-mismatch=sanitizer
 
   # Miri cannot run `FastAlloc`, which relies on system calls it does not support.
   miri:
