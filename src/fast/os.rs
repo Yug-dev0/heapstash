@@ -155,6 +155,14 @@ pub unsafe fn reuse(p: *mut u8, len: usize) {
     let _ = (p, len);
 }
 
+/// Whether the system may back memory with pages of 2 MiB without being asked.
+pub const HUGE_PAGES: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+pub fn cpu_count() -> usize {
+    // SAFETY: has no preconditions. It returns -1 if the number is unknown.
+    unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }.max(1) as usize
+}
+
 /// Stops Linux from backing a range with 2 MiB pages. Those would also fill the gaps
 /// that are empty or purged.
 ///

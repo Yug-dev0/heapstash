@@ -9,6 +9,7 @@ use core::ptr;
 use super::cache;
 use super::heap::ThreadHeap;
 use super::os;
+use super::purge::many_threads;
 use super::size::{MAX_SMALL, block_size};
 
 pub const SEGMENT: usize = 4 * 1024 * 1024;
@@ -66,6 +67,8 @@ pub struct Segment {
     /// The unused pages whose memory went back to the system.
     purged: u128,
     page_shift: u32,
+    /// Whether huge pages are turned off.
+    sparse: bool,
     pages: [Page; MAX_PAGES],
 }
 
@@ -81,15 +84,20 @@ impl Segment {
         block.map_addr(|a| a & !(SEGMENT - 1)).cast()
     }
 
-    pub fn create(heap: *mut ThreadHeap, kind: usize) -> *mut Segment {
+    /// Null when out of memory. A `sparse` segment gets no huge pages, because it is
+    /// likely to stay partly empty.
+    pub fn create(heap: *mut ThreadHeap, kind: usize, sparse: bool) -> *mut Segment {
         let (segment, fresh) = cache::take(SEGMENT, SEGMENT);
         let segment: *mut Segment = segment.cast();
         if !segment.is_null() {
             let page_shift = PAGES[kind].1;
             // SAFETY: we own the mapping. `pages` stays uninitialised until used.
             unsafe {
-                // Cut the memory of a busy server by a quarter.
-                os::no_huge_pages(segment.cast(), SEGMENT);
+                if sparse {
+                    // Before the first write, which could already get a huge page.
+                    os::no_huge_pages(segment.cast(), SEGMENT);
+                }
+                (*segment).sparse = sparse;
                 (*segment).heap = heap;
                 (*segment).next = ptr::null_mut();
                 (*segment).prev = ptr::null_mut();
@@ -196,6 +204,11 @@ impl Segment {
         unsafe {
             let stale = (*this).stale;
             if stale != 0 {
+                if os::HUGE_PAGES && !(*this).sparse {
+                    // Or Linux would fill the purged pages again.
+                    os::no_huge_pages(this.cast(), SEGMENT);
+                    (*this).sparse = true;
+                }
                 Self::each_run(this, stale, |p, len| os::purge(p, len));
                 (*this).purged |= stale;
                 (*this).dirty &= !stale;
@@ -212,7 +225,12 @@ impl Segment {
         // SAFETY: guaranteed by the caller.
         unsafe {
             Self::each_run(this, (*this).purged, |p, len| os::reuse(p, len));
-            cache::give(this.cast(), SEGMENT);
+            if (*this).sparse && !many_threads() {
+                // The next user of this memory should get huge pages.
+                os::unmap(this.cast(), SEGMENT);
+            } else {
+                cache::give(this.cast(), SEGMENT);
+            }
         }
     }
 
