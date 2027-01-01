@@ -172,7 +172,7 @@ fn stress(seed: u64) {
 
 #[test]
 fn randomized_stress() {
-    for seed in 1..=10 {
+    for seed in 1..=if cfg!(miri) { 2 } else { 10 } {
         stress(seed * 0x9E37_79B9);
     }
 }

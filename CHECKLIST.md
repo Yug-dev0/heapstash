@@ -18,7 +18,12 @@
 - [x] `trim()` to return unused memory to the OS
 - [x] `hardened` feature: invalid pointer and many double free checks in release builds
 
-### Testing (on an Apple M1 Pro: macOS, and ARM64 Linux in Docker)
+### Testing
+- [x] Automatic tests on GitHub for every change
+- [x] Linux on Intel/AMD and ARM, and macOS on ARM
+- [x] Windows, for `Heap` and `FreeList`
+- [x] Rust 1.88, the oldest supported version
+- [x] Miri on `FreeList` (it cannot run `FastAlloc`)
 - [x] Tests pass in debug, release, `hardened` and `no_std` builds
 - [x] Multi-threaded stress tests that check for corrupted memory
 - [x] ThreadSanitizer: no data races, and it catches ones added on purpose
@@ -32,10 +37,8 @@
 - [x] Published on GitHub
 
 ## Not done
-- [ ] Test on Intel/AMD (x86-64) Linux
-- [ ] Check with Miri
+- [ ] Benchmarks on an Intel/AMD machine
 - [ ] Return unused memory to the OS automatically
 - [ ] Windows support for `FastAlloc`
 - [ ] Publish on crates.io
-- [ ] Automated tests on GitHub
 - [ ] Try it in real programs

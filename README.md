@@ -5,6 +5,7 @@
   <img src="docs/images/banner-light.svg" alt="heapstash: a fast memory allocator for Rust, built from scratch" width="880">
 </picture>
 
+[![Tests](https://github.com/Yug-dev0/heapstash/actions/workflows/test.yml/badge.svg)](https://github.com/Yug-dev0/heapstash/actions/workflows/test.yml)
 ![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-257de0)
 ![Rust 1.88 or newer](https://img.shields.io/badge/rust-1.88%2B-257de0)
 ![Platforms: macOS and Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-257de0)
@@ -254,7 +255,7 @@ println!("{} bytes of address space in use", alloc.mapped_bytes());
 
 This is a young project, and it has not been used in production yet. If you need something proven today, use mimalloc or jemalloc.
 
-- **Tested only on ARM64**, on macOS and Linux. Intel and AMD processors are untested.
+- **Speed is measured only on an Apple M1 Pro.** The tests also pass on Intel/AMD Linux, but its speed there has not been measured.
 - **No Windows support** for `FastAlloc`. `Heap` and `FreeList` do not depend on the operating system.
 - **Unused memory is not returned on a timer.** Up to 128 MiB stays cached until you call `trim()`, and each thread can hold up to 1.5 MiB of other threads' blocks.
 - **After `fork()` in a multi-threaded program**, the child should only call `exec`. Most allocators have this limit.
@@ -263,9 +264,12 @@ This is a young project, and it has not been used in production yet. If you need
 
 ## How it is tested
 
+Every change is tested on GitHub, on Linux (Intel/AMD and ARM), macOS (ARM) and Windows (without `FastAlloc`), and with Rust 1.88, the oldest supported version.
+
 - **Stress tests** fill memory with known patterns across many threads and check that nothing is overwritten.
 - **ThreadSanitizer** found no data races in the allocator. It does find them in a copy that was broken on purpose.
 - **AddressSanitizer** found no memory errors on Linux.
+- **Miri**, which checks for undefined behavior, found none in `FreeList`. It cannot run `FastAlloc`.
 - **The examples in this README** are compiled and run with the tests.
 
 ## Contributing
