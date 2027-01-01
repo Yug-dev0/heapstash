@@ -17,7 +17,7 @@ pub const SEGMENT: usize = 4 * 1024 * 1024;
 const SMALL_SHIFT: u32 = 15; // 128 pages of 32 KiB
 const MEDIUM_SHIFT: u32 = 19; // 8 pages of 512 KiB
 const MAX_PAGES: usize = SEGMENT >> SMALL_SHIFT;
-const MAX_IN_SMALL_PAGE: usize = 8 * 1024;
+pub const MAX_IN_SMALL_PAGE: usize = 4 * 1024;
 
 /// How much of a page to add to its free list at a time. Doing it gradually avoids
 /// touching memory that is never used.

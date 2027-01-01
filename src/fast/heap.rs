@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicPtr, Ordering};
 use super::cache;
 use super::lock::SpinLock;
 use super::os;
-use super::segment::{Block, Page, SEGMENT, Segment, kind_of};
+use super::segment::{Block, MAX_IN_SMALL_PAGE, Page, SEGMENT, Segment, kind_of};
 use super::size::{CLASSES, block_size, class_for, small_class};
 
 /// Pages of one size class that may have free blocks, tried from the head.
@@ -71,6 +71,10 @@ struct Retired(*mut ThreadHeap);
 // SAFETY: retired heaps belong to whoever pops them.
 unsafe impl Send for Retired {}
 static RETIRED: SpinLock<Retired> = SpinLock::new(Retired(ptr::null_mut()));
+
+/// Classes from here on use medium pages. Those are released as soon as they are empty,
+/// since keeping one per class would hold on to a lot of memory.
+const FIRST_MEDIUM: u32 = class_for(MAX_IN_SMALL_PAGE) as u32 + 1;
 
 /// Checks for misuse in debug builds and with the `hardened` feature.
 const CHECKED: bool = cfg!(any(debug_assertions, feature = "hardened"));
@@ -215,7 +219,7 @@ impl ThreadHeap {
                 // A bin's only page is kept even when empty: it is likely to be
                 // needed again right away. (Links mean nothing on unqueued pages.)
                 let alone = (*page).next.is_null() && (*page).prev.is_null();
-                if !(*page).queued || !alone {
+                if !(*page).queued || !alone || (*page).class >= FIRST_MEDIUM {
                     Self::free_slow(this, page);
                 }
             }
@@ -230,7 +234,8 @@ impl ThreadHeap {
                 Self::enqueue(this, page);
             }
             let bin = (*this).bins[(*page).class as usize];
-            if (*page).used == 0 && bin.head != bin.tail {
+            let medium = (*page).class >= FIRST_MEDIUM;
+            if (*page).used == 0 && (medium || bin.head != bin.tail) {
                 Self::release_page(this, page);
             }
         }
