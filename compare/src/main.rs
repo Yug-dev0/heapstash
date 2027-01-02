@@ -144,12 +144,14 @@ fn growing<A: GlobalAlloc>(a: &'static A) -> usize {
     for _ in 0..20 {
         let mut layout = Layout::from_size_align(64, 8).unwrap();
         unsafe {
-            // `black_box` stops the compiler from optimizing the system allocator away.
+            // `black_box` stops the compiler from leaving out the writes, which it would do
+            // for the system allocator only.
             let mut p = black_box(a.alloc(layout));
             while layout.size() < TARGET {
                 let size = layout.size() * 2;
                 p = black_box(a.realloc(p, layout, size));
                 p.add(layout.size()).write_bytes(1, size - layout.size());
+                black_box(p);
                 layout = Layout::from_size_align(size, 8).unwrap();
             }
             a.dealloc(p, layout);
@@ -225,7 +227,8 @@ fn main() {
     }
     // Measured first, because on Linux a child starts with its parent's peak.
     let all = std::env::args().nth(1).is_none();
-    let peaks = if all { NAMES.map(|name| format!("{:.0}", child(name))) } else { Default::default() };
+    let peaks =
+        if all { NAMES.map(|name| format!("{:.0}", child(name))) } else { Default::default() };
     compare! {
         "alloc + free, 64 B" => same_size,
         "build then drop 100k, 48 B" => build_and_drop,

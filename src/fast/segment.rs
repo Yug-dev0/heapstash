@@ -29,6 +29,9 @@ pub const KINDS: usize = 3;
 /// touching memory that is never used.
 const EXTEND_BYTES: usize = 8 * 1024;
 
+/// The most memory to return to the system at a time.
+const PURGE_BYTES: usize = 512 * 1024;
+
 /// A free block. Its first word links to the next one.
 pub struct Block {
     pub next: *mut Block,
@@ -62,8 +65,10 @@ pub struct Segment {
     pub unused: u128,
     /// The unused pages that may still have memory behind them.
     dirty: u128,
-    /// The dirty pages that already were at the last call of [`purge`](Self::purge).
+    /// The dirty pages that already were when pages to purge were last chosen.
     stale: u128,
+    /// The dirty pages that were chosen to be purged.
+    due: u128,
     /// The unused pages whose memory went back to the system.
     purged: u128,
     page_shift: u32,
@@ -105,6 +110,7 @@ impl Segment {
                 (*segment).unused = Self::all_pages(page_shift);
                 (*segment).dirty = if fresh { 0 } else { Self::all_pages(page_shift) };
                 (*segment).stale = 0;
+                (*segment).due = 0;
                 (*segment).purged = 0;
             }
         }
@@ -153,6 +159,7 @@ impl Segment {
             (*this).unused &= !bit;
             (*this).dirty &= !bit;
             (*this).stale &= !bit;
+            (*this).due &= !bit;
             (*this).purged &= !bit;
 
             let size = block_size(class);
@@ -160,11 +167,8 @@ impl Segment {
             // Page 0 shares its space with the bookkeeping. Starting at a multiple
             // of the block size's lowest set bit keeps every block aligned to it.
             let natural_align = 1usize << size.trailing_zeros();
-            let skip = if index == 0 {
-                size_of::<Segment>().next_multiple_of(natural_align)
-            } else {
-                0
-            };
+            let skip =
+                if index == 0 { size_of::<Segment>().next_multiple_of(natural_align) } else { 0 };
 
             let page = (&raw mut (*this).pages).cast::<Page>().add(index);
             page.write(Page {
@@ -195,25 +199,45 @@ impl Segment {
         }
     }
 
-    /// Returns the memory of pages that were unused at the last call and still are.
+    /// Decides that the pages which were unused at the last call and still are should be
+    /// purged. Calling this twice chooses every unused page.
     ///
     /// # Safety
-    /// The caller must own `this`.
-    pub unsafe fn purge(this: *mut Segment) {
-        // SAFETY: guaranteed by the caller. Dirty pages are unused.
+    /// The caller must own `this`, or hold the lock of the heap that does.
+    pub unsafe fn choose_pages_to_purge(this: *mut Segment) {
+        // SAFETY: guaranteed by the caller.
         unsafe {
-            let stale = (*this).stale;
-            if stale != 0 {
-                if os::HUGE_PAGES && !(*this).sparse {
-                    // Or Linux would fill the purged pages again.
-                    os::no_huge_pages(this.cast(), SEGMENT);
-                    (*this).sparse = true;
-                }
-                Self::each_run(this, stale, |p, len| os::purge(p, len));
-                (*this).purged |= stale;
-                (*this).dirty &= !stale;
+            (*this).due |= (*this).stale;
+            (*this).stale = (*this).dirty & !(*this).due;
+        }
+    }
+
+    /// Returns the memory of a few chosen pages to the system. False if none are left.
+    /// Returning all at once would make a thread wait for too long. This never touches
+    /// pages in use, so it is fine while the owner allocates from them.
+    ///
+    /// # Safety
+    /// The caller must own `this`, or hold the lock of the heap that does.
+    pub unsafe fn purge_some(this: *mut Segment) -> bool {
+        // SAFETY: guaranteed by the caller. Chosen pages are unused.
+        unsafe {
+            if (*this).due == 0 {
+                return false;
             }
-            (*this).stale = (*this).dirty;
+            if os::HUGE_PAGES && !(*this).sparse {
+                // Or Linux would fill the purged pages again.
+                os::no_huge_pages(this.cast(), SEGMENT);
+                (*this).sparse = true;
+            }
+            let first = (*this).due.trailing_zeros();
+            let limit = (PURGE_BYTES >> (*this).page_shift) as u32;
+            let count = ((*this).due >> first).trailing_ones().min(limit);
+            let pages = (u128::MAX >> (128 - count)) << first;
+            Self::each_run(this, pages, |p, len| os::purge(p, len));
+            (*this).purged |= pages;
+            (*this).dirty &= !pages;
+            (*this).due &= !pages;
+            true
         }
     }
 

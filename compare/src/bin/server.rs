@@ -20,7 +20,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const NAMES: [&str; 4] = ["FastAlloc", "mimalloc", "jemalloc", "system"];
+/// The second one is `FastAlloc` with its background cleaner.
+const NAMES: [&str; 5] = ["FastAlloc", "+ cleaner", "mimalloc", "jemalloc", "system"];
+const SYSTEM: u8 = 4;
 const VARIABLE: &std::ffi::CStr = c"SERVER_ALLOCATOR";
 
 /// The allocator named by `SERVER_ALLOCATOR`, read before the first allocation.
@@ -33,7 +35,7 @@ fn choose() -> u8 {
     let choice = unsafe {
         let value = libc::getenv(VARIABLE.as_ptr());
         // Not set in the process that makes the load, which uses the system allocator.
-        if value.is_null() { 3 } else { (*value as u8).wrapping_sub(b'0').min(3) }
+        if value.is_null() { SYSTEM } else { (*value as u8).wrapping_sub(b'0').min(SYSTEM) }
     };
     CHOICE.store(choice, Relaxed);
     choice
@@ -42,10 +44,10 @@ fn choose() -> u8 {
 macro_rules! forward {
     ($method:ident($($arg:expr),*)) => {
         match CHOICE.load(Relaxed) {
-            0 => heapstash::FastAlloc.$method($($arg),*),
-            1 => mimalloc::MiMalloc.$method($($arg),*),
-            2 => tikv_jemallocator::Jemalloc.$method($($arg),*),
-            3 => System.$method($($arg),*),
+            0 | 1 => heapstash::FastAlloc.$method($($arg),*),
+            2 => mimalloc::MiMalloc.$method($($arg),*),
+            3 => tikv_jemallocator::Jemalloc.$method($($arg),*),
+            SYSTEM => System.$method($($arg),*),
             _ => {
                 choose();
                 Chosen.$method($($arg),*)
@@ -170,6 +172,9 @@ fn read_message(stream: &mut impl BufRead) -> Option<(String, Vec<u8>)> {
 }
 
 fn serve() {
+    if CHOICE.load(Relaxed) == 1 {
+        heapstash::FastAlloc.clean_in_background().unwrap();
+    }
     let store: Arc<Store> = Arc::new(std::array::from_fn(|_| Default::default()));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     println!("{}", listener.local_addr().unwrap().port());

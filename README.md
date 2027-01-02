@@ -10,17 +10,18 @@
 ![Rust 1.88 or newer](https://img.shields.io/badge/rust-1.88%2B-257de0)
 ![Platforms: macOS and Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-257de0)
 
-[Quick start](#quick-start) · [Benchmarks](#benchmarks) · [How it works](#how-it-works) · [Limits](#limits) · [Contributing](#contributing)
+[Quick start](#quick-start) · [Memory reports](#find-out-what-uses-your-memory) · [Benchmarks](#benchmarks) · [How it works](#how-it-works) · [Limits](#limits) · [Contributing](#contributing)
 
 </div>
 
 Every `Vec`, `String` and `Box` asks a **memory allocator** for space and gives it back later. Programs do this millions of times, so a faster allocator can speed up a whole program without changing the rest of its code. How much depends on the program: in [three real ones](#in-real-programs), the time changed by 4% at most compared with the macOS allocator.
 
-`heapstash` is an allocator for Rust with no C code. It comes in three sizes:
+`heapstash` is an allocator for Rust with no C code. It comes in four kinds:
 
 | Type | What it is for | Needs |
 |---|---|---|
 | **`FastAlloc`** | Multi-threaded programs such as servers | macOS or Linux |
+| **`TrackedAlloc`** | The same, plus [finding out what uses your memory](#find-out-what-uses-your-memory) | macOS or Linux |
 | **`Heap`** | Embedded programs and kernels with a fixed amount of memory | Nothing (`no_std`) |
 | **`FreeList`** | Learning, or managing your own block of memory | Nothing (`no_std`) |
 
@@ -92,6 +93,70 @@ assert_eq!(list.free_blocks().count(), 1);
 
 </details>
 
+## Find out what uses your memory
+
+Use `TrackedAlloc` instead of `FastAlloc`, and your program can tell you where its memory goes:
+
+```rust
+use heapstash::{Group, TrackedAlloc};
+
+#[global_allocator]
+static ALLOC: TrackedAlloc = TrackedAlloc;
+
+fn main() {
+    // Optional: count a part of the program separately.
+    let images = Group::new("images");
+    let pixels = images.scope(|| vec![0u8; 20_000_000]);
+
+    println!("{}", ALLOC.report());
+    drop(pixels);
+}
+```
+
+The report shows the total, each group, and the places in your code that use the most. This one is from a small shop that loads images and products:
+
+```text
+93.1 MiB in use
+
+By group:
+    57.2 MiB  images (at most 57.2 MiB)
+
+By place (estimated):
+    55.5 MiB  {closure#0} (./src/main.rs:11)
+              called by load_images (./src/main.rs:11)
+              called by main (./src/main.rs:16)
+    23.8 MiB  {closure#0} (./src/main.rs:7)
+              called by load_products (./src/main.rs:7)
+              called by main (./src/main.rs:17)
+    10.9 MiB  load_products (./src/main.rs:7)
+              called by main (./src/main.rs:17)
+```
+
+It finds these places by noting the call stack once per 2 MiB allocated, so their sizes are estimates. Totals and groups are exact. To also see line numbers in release builds, add this to `Cargo.toml`:
+
+```toml
+[profile.release]
+debug = "line-tables-only"
+```
+
+**Memory limits.** A group can have a limit, for example one group for each request. `watch` runs an async task, and stops it when it uses too much. That frees its memory, and the rest of the program goes on:
+
+```rust
+use heapstash::Group;
+
+async fn serve(request: impl Future<Output = String>) -> String {
+    let group = Group::with_limit("request", 50 * 1024 * 1024);
+    match group.watch(request).await {
+        Ok(response) => response,
+        Err(error) => format!("stopped: {error}"),
+    }
+}
+```
+
+It works with any async runtime. The limit is checked each time the task waits for something, so a task can go over it in between. In code that is not async, use `group.scope(...)` and call `group.check()` now and then.
+
+**What it costs.** Each allocation takes about twice as long as with `FastAlloc`, and uses 4 to 7 more bytes. When many threads allocate in the same group at once, it is much slower, because they share a counter.
+
 ## Benchmarks
 
 ### In real programs
@@ -122,30 +187,32 @@ Peak memory in MiB, where lower is also better:
 <details>
 <summary><b>How this was measured</b></summary>
 
-Each time is the median of 15 runs on an Apple M1 Pro with macOS, switching between allocators after every run. The versions were Typst 0.15.1, Tokei 15.0.0 and ripgrep 16.0.0. Tokei and ripgrep read the source code of several hundred Rust packages, with more than 22,000 Rust files. Typst compiled a generated document of text, tables and equations.
+Each time is the median of 15 runs on an Apple M1 Pro with macOS, switching between allocators after every run. These programs were measured with an earlier version of `FastAlloc`. The versions were Typst 0.15.1, Tokei 15.0.0 and ripgrep 16.0.0. Tokei and ripgrep read the source code of several hundred Rust packages, with more than 22,000 Rust files. Typst compiled a generated document of text, tables and equations.
 
 </details>
 
 ### In a busy server
 
-A small web server that keeps 128 MiB of items in memory, with 32 connections and one thread for each. It answered 4.8 million requests in 5 minutes with each allocator, while the sizes of the items kept changing. Memory in MiB, where lower is better:
+A small web server that keeps 128 MiB of items in memory, with 32 connections and one thread for each. It answered 960,000 requests in a minute with each allocator, while the sizes of the items kept changing. Memory in MiB, where lower is better:
 
 | | FastAlloc | mimalloc | jemalloc | system malloc |
 |---|--:|--:|--:|--:|
-| macOS, average | **252** | 272 | 262 | 266 |
-| macOS, highest | **360** | 411 | 390 | 461 |
-| Linux, average | **234** | 283 | 304 | 358 |
-| Linux, highest | **324** | 429 | 410 | 469 |
+| macOS, average | **248** | 294 | 249 | 335 |
+| macOS, highest | **331** | 446 | 335 | 456 |
+| macOS, 5 s after the load | 278 | 308 | **231** | 456 |
+| Linux, average | **232** | 319 | 302 | 252 |
+| Linux, highest | **308** | 454 | 378 | 329 |
+| Linux, 5 s after the load | **257** | 296 | 270 | 320 |
 
-- **It used the least memory of all four**, on average and at its highest. It did not keep growing.
-- **Response times were about the same.** On macOS the typical request took 0.11 to 0.12 ms with every allocator, and 99% took less than 0.36 to 0.39 ms.
-- **After the load stops, others can use less.** In shorter runs on macOS, 323 MiB stayed in use 5 seconds later, compared with 211 for jemalloc and 166 for the macOS allocator.
+- **It used the least memory while busy**, on average and at its highest. On macOS, jemalloc is practically level with it, and uses less once the load has stopped.
+- **Typical response times were about the same** with every allocator. The slowest 1% depended far more on what else the computer was doing.
+- **On Linux it took about 5% more processor time** per request than mimalloc.
 - **No item was damaged.** The test checks every one that comes back.
 
 <details>
 <summary><b>How this was measured</b></summary>
 
-The load was 16,000 requests per second: 55% read an item, 40% store one, and 5% list 50 of them. Every connection is replaced after 5,000 requests, and with it the server's thread. The average is of ten moments spread over the run. Response times are the median of five runs of 15 seconds on macOS. They depend a lot on what else the computer is doing. The server was written for this project, and `FastAlloc` was improved using it. To run it yourself, for 60 seconds with each allocator:
+The load was 16,000 requests per second: 55% read an item, 40% store one, and 5% list 50 of them. Every connection is replaced after 5,000 requests, and with it the server's thread. The average is of ten moments spread over the run. Processor time is the median of three runs of 8 seconds. The server was written for this project, and `FastAlloc` was improved using it. To run it yourself, for 60 seconds with each allocator:
 
 ```bash
 cargo run --release --manifest-path compare/Cargo.toml --bin server -- 60
@@ -157,14 +224,14 @@ cargo run --release --manifest-path compare/Cargo.toml --bin server -- 60
 
 These tests do almost nothing except allocate, so the differences are much larger than in a real program. `FastAlloc` is compared with [mimalloc](https://github.com/microsoft/mimalloc), [jemalloc](https://github.com/jemalloc/jemalloc) and the allocator built into each system.
 
-**On macOS** it is the fastest in seven of the nine tests, though growing a buffer is practically a tie. mimalloc is 3–5% faster in the other two. A shorter bar is faster:
+**On macOS** it is the fastest or level with the fastest in eight of the nine tests. In the other one, mimalloc takes about 11% less time. A shorter bar is faster:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-macos-dark.svg">
   <img src="docs/images/bench-macos-light.svg" alt="Bar charts of nine benchmarks on macOS. The same numbers are in the table below." width="880">
 </picture>
 
-**On Linux** it is the fastest in seven of the nine, and second in the other two. Again, a shorter bar is faster:
+**On Linux** it is also the fastest or level in eight of the nine. Again, a shorter bar is faster:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-linux-dark.svg">
@@ -173,9 +240,8 @@ These tests do almost nothing except allocate, so the differences are much large
 
 Where it loses on Linux:
 
-- **Producer/consumer:** mimalloc takes about 18% less time.
-- **Growing one buffer to 16 MiB:** glibc takes about 40% less time.
-- **Peak memory:** it uses about 9% more than glibc.
+- **Producer/consumer:** mimalloc takes about 15% less time.
+- **Peak memory:** it uses about 8% more than glibc.
 
 <details>
 <summary><b>All the numbers, including peak memory</b></summary>
@@ -186,35 +252,35 @@ Times are nanoseconds per allocation, or microseconds where marked. Lower is bet
 
 | Test | FastAlloc | mimalloc | jemalloc | macOS malloc |
 |---|--:|--:|--:|--:|
-| Allocate + free, 64 B | 7.8 | **7.4** | 11.7 | 31.6 |
-| Build, then drop 100k blocks | **8.2** | 13.8 | 25.5 | 25.0 |
-| Random replace, up to 1 KiB | 19.0 | **18.4** | 25.4 | 100.1 |
-| Random replace, up to 64 KiB | **21.5** | 32.8 | 61.5 | 85.5 |
-| 8 threads, random replace | **3.9** | 4.2 | 5.1 | 31.9 |
-| Producer / consumer | **9.5** | 12.8 | 16.5 | 14.8 |
-| 8 threads trading buffers | **5.2** | 24.6 | 5.7 | 33.4 |
-| Large buffers, up to 4 MiB | **86.0** | 437 | 223 | 125 |
-| Growing a buffer to 16 MiB (µs) | **48.1** | 48.7 | 102.0 | 55.9 |
-| Peak memory, 8 threads (MiB) | **221** | 226 | **221** | 487 |
+| Allocate + free, 64 B | 6.3 | **5.6** | 9.4 | 21.5 |
+| Build, then drop 100k blocks | **6.6** | 11.0 | 20.4 | 20.2 |
+| Random replace, up to 1 KiB | **15.2** | 15.3 | 20.9 | 88.1 |
+| Random replace, up to 64 KiB | **17.7** | 27.4 | 49.7 | 71.0 |
+| 8 threads, random replace | **3.5** | 3.6 | 4.5 | 31.1 |
+| Producer / consumer | **10.0** | 13.6 | 15.7 | 14.2 |
+| 8 threads trading buffers | **5.4** | 23.7 | **5.4** | 31.8 |
+| Large buffers, up to 4 MiB | **84.4** | 543 | 241 | 115 |
+| Growing a buffer to 16 MiB (µs) | **25.9** | 49.7 | 95.4 | 100.7 |
+| Peak memory, 8 threads (MiB) | **221** | 226 | **221** | 484 |
 
 **Linux**
 
 | Test | FastAlloc | mimalloc | jemalloc | glibc malloc |
 |---|--:|--:|--:|--:|
-| Allocate + free, 64 B | **6.6** | 12.8 | 9.4 | 10.9 |
-| Build, then drop 100k blocks | **9.9** | 20.4 | 21.8 | 43.9 |
-| Random replace, up to 1 KiB | **23.4** | 27.4 | 26.9 | 54.9 |
-| Random replace, up to 64 KiB | **26.7** | 40.9 | 87.3 | 92.4 |
-| 8 threads, random replace | **5.2** | 5.6 | 5.8 | 8.8 |
-| Producer / consumer | 24.0 | **19.8** | 41.5 | 60.8 |
-| 8 threads trading buffers | **8.9** | 27.9 | 9.3 | 53.2 |
-| Large buffers, up to 4 MiB | **104** | 337 | 255 | 327 |
-| Growing a buffer to 16 MiB (µs) | 33.2 | 285.1 | 294.8 | **20.2** |
-| Peak memory, 8 threads (MiB) | 228 | 234 | 242 | **210** |
+| Allocate + free, 64 B | **5.3** | 10.3 | 7.5 | 8.7 |
+| Build, then drop 100k blocks | **8.2** | 16.2 | 17.0 | 33.4 |
+| Random replace, up to 1 KiB | **17.3** | 21.8 | 21.7 | 39.0 |
+| Random replace, up to 64 KiB | **22.3** | 35.1 | 70.6 | 74.6 |
+| 8 threads, random replace | **4.1** | 4.5 | **4.1** | 7.0 |
+| Producer / consumer | 21.4 | **18.2** | 35.1 | 46.9 |
+| 8 threads trading buffers | 7.7 | 24.7 | **7.6** | 49.2 |
+| Large buffers, up to 4 MiB | **88.4** | 300 | 219 | 260 |
+| Growing a buffer to 16 MiB (µs) | **26.4** | 224.9 | 237.5 | 29.4 |
+| Peak memory, 8 threads (MiB) | 228 | 234 | 242 | **211** |
 
 </details>
 
-**Read these with care.** The small tests were written for this project, and `FastAlloc` was tuned using them. Each number is the middle result of five benchmark runs on one Apple M1 Pro, with Linux running in Docker. The Mac was in use meanwhile, so differences of a few percent mean little. `cargo bench` shows how much each result varies. Part of the lead on large buffers comes from keeping freed memory ready for reuse for a short time. Measure your own program before you choose.
+**Read these with care.** The small tests were written for this project, and `FastAlloc` was tuned using them. Each number is the middle result of three benchmark runs on one Apple M1 Pro, with Linux running in Docker. The Mac was in use meanwhile, so differences of a few percent mean little. `cargo bench` shows how much each result varies. Part of the lead on large buffers comes from keeping freed memory ready for reuse for a short time. Measure your own program before you choose.
 
 To run them yourself (this also builds mimalloc and jemalloc, so you need a C compiler):
 
@@ -287,11 +353,13 @@ When a thread exits, its memory is passed on to a later thread.
 | [`src/heap.rs`](src/heap.rs) | `Heap`: a `FreeList` with fixed memory and a lock |
 | [`src/fast/mod.rs`](src/fast/mod.rs) | `FastAlloc`: the entry point, and setting up each thread |
 | [`src/fast/heap.rs`](src/fast/heap.rs) | Each thread's free lists, stashes and returned blocks |
+| [`src/fast/lists.rs`](src/fast/lists.rs) | The lists of pages and segments of a thread |
 | [`src/fast/segment.rs`](src/fast/segment.rs) | Segments, pages and blocks |
 | [`src/fast/size.rs`](src/fast/size.rs) | Block sizes |
 | [`src/fast/cache.rs`](src/fast/cache.rs) | Freed memory kept for reuse |
 | [`src/fast/purge.rs`](src/fast/purge.rs) | Returning unused memory to the system |
 | [`src/fast/os.rs`](src/fast/os.rs) | Calls to the operating system |
+| [`src/track/`](src/track) | `TrackedAlloc`: groups, limits and reports |
 
 </details>
 
@@ -312,14 +380,20 @@ alloc.trim(); // Returns the shared cache and this thread's unused memory.
 println!("{} bytes of address space in use", alloc.mapped_bytes());
 ```
 
+**Cleaning up in the background.** Normally, threads return unused memory now and then while they allocate. This starts a thread that does it for them. It also works while the program is idle, and makes the rare slow allocations faster:
+
+```rust
+heapstash::FastAlloc.clean_in_background().expect("could not start a thread");
+```
+
 ## Limits
 
 This is a young project, and it has not been used in production yet. If you need something proven today, use mimalloc or jemalloc.
 
-- **Several threads growing buffers at once is slow on Linux.** In an extra test with 8 threads growing buffers to 1 MiB, jemalloc was about 6 times faster and glibc about 15 times.
+- **Several threads growing small buffers at once is slower on Linux.** In an extra test with 8 threads growing buffers to 1 MiB, jemalloc was about 4 times faster and glibc about 6 times. Much of that is copying, which was unusually slow in this Linux setup (Docker on a Mac). On macOS, `FastAlloc` was the fastest in the same test.
 - **Speed is measured only on an Apple M1 Pro.** The tests also pass on Intel/AMD Linux, but its speed there has not been measured.
 - **No Windows support** for `FastAlloc`. `Heap` and `FreeList` do not depend on the operating system.
-- **An idle program can hold on to unused memory.** Unused memory goes back to the system after about 20 to 40 ms, but only while the program still allocates. If it stops completely, its last unused memory stays until you call `trim()`. Each thread can also hold up to 1.5 MiB of other threads' blocks.
+- **A program that goes quiet all at once can hold on to unused memory.** Running threads also clean up for sleeping ones, and the last thread to exit does so too. But if all threads go to sleep together, their last unused memory stays, unless you call `clean_in_background()` at the start. Each thread can also hold up to 1.5 MiB of other threads' blocks.
 - **After `fork()` in a multi-threaded program**, the child should only call `exec`. Most allocators have this limit.
 
 [`CHECKLIST.md`](CHECKLIST.md) lists what is done and what is left.
