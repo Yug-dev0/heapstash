@@ -9,12 +9,12 @@ const THEMES = {
   dark: { bg: "#191919", line: "#474747", ink: "#efefef", soft: "#9c9c9c", free: "#333333", other: "#6b6b6b", blue: "#338ced", wash: "#1b2b3e", orange: "#e76624", warm: "#3a251a" },
 };
 
-// ns per allocation, in the order of NAMES: the middle result of five `cargo bench` runs.
+// ns per allocation, in the order of NAMES: the middle result of three `cargo bench` runs.
 const NAMES = ["FastAlloc", "mimalloc", "jemalloc", "system"];
 const TITLES = ["Allocate + free, 64 B", "Build, then drop 100k", "Random replace, ≤ 1 KiB", "Random replace, ≤ 64 KiB", "8 threads, random replace", "Producer / consumer", "8 threads trading buffers", "Large buffers, ≤ 4 MiB", "Growing to 16 MiB (µs)"];
 const BENCH = {
-  macos: { title: "macOS, Apple M1 Pro", system: "macOS malloc", rows: [[7.8, 7.4, 11.7, 31.6], [8.2, 13.8, 25.5, 25.0], [19.0, 18.4, 25.4, 100.1], [21.5, 32.8, 61.5, 85.5], [3.9, 4.2, 5.1, 31.9], [9.5, 12.8, 16.5, 14.8], [5.2, 24.6, 5.7, 33.4], [86.0, 437, 222.5, 124.5], [48.1, 48.7, 102.0, 55.9]] },
-  linux: { title: "Linux (ARM64, in Docker), Apple M1 Pro", system: "glibc malloc", rows: [[6.6, 12.8, 9.4, 10.9], [9.9, 20.4, 21.8, 43.9], [23.4, 27.4, 26.9, 54.9], [26.7, 40.9, 87.3, 92.4], [5.2, 5.6, 5.8, 8.8], [24.0, 19.8, 41.5, 60.8], [8.9, 27.9, 9.3, 53.2], [103.8, 337, 255, 327], [33.2, 285.1, 294.8, 20.2]] },
+  macos: { title: "macOS, Apple M1 Pro", system: "macOS malloc", rows: [[6.3, 5.6, 9.4, 21.5], [6.6, 11.0, 20.4, 20.2], [15.2, 15.3, 20.9, 88.1], [17.7, 27.4, 49.7, 71.0], [3.5, 3.6, 4.5, 31.1], [10.0, 13.6, 15.7, 14.2], [5.4, 23.7, 5.4, 31.8], [84.4, 543, 241, 115], [25.9, 49.7, 95.4, 100.7]] },
+  linux: { title: "Linux (ARM64, in Docker), Apple M1 Pro", system: "glibc malloc", rows: [[5.3, 10.3, 7.5, 8.7], [8.2, 16.2, 17.0, 33.4], [17.3, 21.8, 21.7, 39.0], [22.3, 35.1, 70.6, 74.6], [4.1, 4.5, 4.1, 7.0], [21.4, 18.2, 35.1, 46.9], [7.7, 24.7, 7.6, 49.2], [88.4, 300, 219, 260], [26.4, 224.9, 237.5, 29.4]] },
 };
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");

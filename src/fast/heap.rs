@@ -1,6 +1,8 @@
 //! Per-thread heaps.
 //!
-//! Only a heap's own thread touches its pages, so the common paths need no atomics.
+//! Only a heap's own thread touches the pages it uses, so the common paths need no
+//! atomics. Its unused pages are behind a lock, so that other threads can return their
+//! memory while the owner sleeps. The owner only takes it to get or release a page.
 //! Other threads return its blocks through the heap's `remote` stack, the single
 //! shared field, and the owner collects that stack when it next runs low.
 //!
@@ -14,11 +16,11 @@
 
 use core::alloc::Layout;
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use super::lock::SpinLock;
 use super::os;
-use super::purge::{count_heap, many_threads};
+use super::purge::{count_heap, many_threads, thread_came, thread_left};
 use super::segment::{Block, KINDS, MAX_IN_SMALL_PAGE, Page, Segment, kind_of};
 use super::size::{CLASSES, block_size, class_for, small_class};
 
@@ -26,7 +28,7 @@ use super::size::{CLASSES, block_size, class_for, small_class};
 #[derive(Clone, Copy)]
 pub struct Bin {
     pub head: *mut Page,
-    tail: *mut Page,
+    pub tail: *mut Page,
 }
 
 /// Blocks freed by other threads. On its own cache lines, so that their writes do
@@ -56,9 +58,13 @@ pub struct ThreadHeap {
     pub bins: [Bin; CLASSES],
     /// Segments with unused pages, by kind.
     pub segments: [*mut Segment; KINDS],
+    /// Held while using `segments`, or what segments know about their unused pages.
+    pub lock: SpinLock<()>,
     pub next_retired: *mut ThreadHeap,
+    /// The next in the list of all heaps. Never changes once the heap is in it.
+    pub next_heap: *mut ThreadHeap,
     /// When empty pages were last purged.
-    pub last_purge: u64,
+    pub last_purge: AtomicU64,
     /// Whether the heap has had a segment. The first one is always sparse.
     started: bool,
     /// Other heaps' blocks, by class. Each stash is a `Page` with no memory of its
@@ -76,6 +82,9 @@ pub struct Retired(pub *mut ThreadHeap);
 unsafe impl Send for Retired {}
 pub static RETIRED: SpinLock<Retired> = SpinLock::new(Retired(ptr::null_mut()));
 
+/// Every heap there is, including retired ones.
+pub static ALL: AtomicPtr<ThreadHeap> = AtomicPtr::new(ptr::null_mut());
+
 /// Classes from here on use medium pages. An empty one is only kept until the next
 /// [`tick`](ThreadHeap::tick), since one per class adds up to a lot of memory.
 pub const FIRST_MEDIUM: u32 = class_for(MAX_IN_SMALL_PAGE) as u32 + 1;
@@ -89,6 +98,7 @@ const CHECKED: bool = cfg!(any(debug_assertions, feature = "hardened"));
 impl ThreadHeap {
     /// Adopts a retired heap or creates a new one. Null when out of memory.
     pub fn acquire() -> *mut ThreadHeap {
+        thread_came();
         let adopted = RETIRED.with(|retired| {
             let heap = retired.0;
             if !heap.is_null() {
@@ -112,12 +122,27 @@ impl ThreadHeap {
                     (*stash).used = stash_limit(class);
                 }
             }
+            let mut first = ALL.load(Ordering::Relaxed);
+            loop {
+                // SAFETY: as above. No other thread can see the heap yet.
+                unsafe { (*heap).next_heap = first };
+                match ALL.compare_exchange(first, heap, Ordering::Release, Ordering::Relaxed) {
+                    Ok(_) => break,
+                    Err(current) => first = current,
+                }
+            }
         }
         heap
     }
 
-    /// Gives up ownership, after returning whatever memory is unused.
+    /// Gives up ownership when a thread exits.
     pub unsafe fn retire(this: *mut ThreadHeap) {
+        unsafe { Self::set_aside(this) };
+        thread_left();
+    }
+
+    /// Releases whatever is unused, and leaves the heap for another thread to adopt.
+    pub unsafe fn set_aside(this: *mut ThreadHeap) {
         unsafe {
             Self::collect(this);
             RETIRED.with(|retired| {
@@ -356,23 +381,25 @@ impl ThreadHeap {
                     page = next;
                 }
             }
-            for kind in 0..KINDS {
-                let mut segment = (*this).segments[kind];
-                while !segment.is_null() {
-                    let next = (*segment).next;
-                    if Segment::is_empty(segment) {
-                        Self::unlink(this, segment, kind);
-                        Segment::destroy(segment);
+            (*this).lock.with(|_| {
+                for kind in 0..KINDS {
+                    let mut segment = (*this).segments[kind];
+                    while !segment.is_null() {
+                        let next = (*segment).next;
+                        if Segment::is_empty(segment) {
+                            Self::unlink(this, segment, kind);
+                            Segment::destroy(segment);
+                        }
+                        segment = next;
                     }
-                    segment = next;
                 }
-            }
+            });
         }
     }
 
     unsafe fn new_page(this: *mut ThreadHeap, class: usize) -> *mut Page {
-        unsafe {
-            let kind = kind_of(class);
+        let kind = kind_of(class);
+        let take = || unsafe {
             let mut segment = (*this).segments[kind];
             if segment.is_null() {
                 let sparse = os::HUGE_PAGES && (many_threads() || !(*this).started);
@@ -388,12 +415,12 @@ impl ThreadHeap {
                 Self::unlink(this, segment, kind);
             }
             page
-        }
+        };
+        unsafe { (*this).lock.with(|_| take()) }
     }
 
     pub unsafe fn release_page(this: *mut ThreadHeap, page: *mut Page) {
-        unsafe {
-            Self::dequeue(this, page);
+        let release = || unsafe {
             let segment = Segment::of(page.cast());
             let kind = kind_of((*page).class as usize);
             if (*segment).unused == 0 {
@@ -406,83 +433,10 @@ impl ThreadHeap {
                 Self::unlink(this, segment, kind);
                 Segment::destroy(segment);
             }
-        }
-    }
-
-    /// Adds a page at the end of its bin, so nearly full pages have time to collect
-    /// more free blocks before they are used again.
-    unsafe fn enqueue(this: *mut ThreadHeap, page: *mut Page) {
+        };
         unsafe {
-            let bin = &mut (*this).bins[(*page).class as usize];
-            (*page).next = ptr::null_mut();
-            (*page).prev = bin.tail;
-            if bin.tail.is_null() {
-                bin.head = page;
-            } else {
-                (*bin.tail).next = page;
-            }
-            bin.tail = page;
-            (*page).queued = true;
-        }
-    }
-
-    /// Adds a page at the front of its bin, to be allocated from next.
-    unsafe fn enqueue_first(this: *mut ThreadHeap, page: *mut Page) {
-        unsafe {
-            let bin = &mut (*this).bins[(*page).class as usize];
-            (*page).next = bin.head;
-            (*page).prev = ptr::null_mut();
-            if bin.head.is_null() {
-                bin.tail = page;
-            } else {
-                (*bin.head).prev = page;
-            }
-            bin.head = page;
-            (*page).queued = true;
-        }
-    }
-
-    unsafe fn dequeue(this: *mut ThreadHeap, page: *mut Page) {
-        unsafe {
-            let bin = &mut (*this).bins[(*page).class as usize];
-            let (prev, next) = ((*page).prev, (*page).next);
-            if prev.is_null() {
-                bin.head = next;
-            } else {
-                (*prev).next = next;
-            }
-            if next.is_null() {
-                bin.tail = prev;
-            } else {
-                (*next).prev = prev;
-            }
-            (*page).queued = false;
-        }
-    }
-
-    unsafe fn link(this: *mut ThreadHeap, segment: *mut Segment, kind: usize) {
-        unsafe {
-            let head = (*this).segments[kind];
-            (*segment).prev = ptr::null_mut();
-            (*segment).next = head;
-            if !head.is_null() {
-                (*head).prev = segment;
-            }
-            (*this).segments[kind] = segment;
-        }
-    }
-
-    unsafe fn unlink(this: *mut ThreadHeap, segment: *mut Segment, kind: usize) {
-        unsafe {
-            let (prev, next) = ((*segment).prev, (*segment).next);
-            if prev.is_null() {
-                (*this).segments[kind] = next;
-            } else {
-                (*prev).next = next;
-            }
-            if !next.is_null() {
-                (*next).prev = prev;
-            }
+            Self::dequeue(this, page);
+            (*this).lock.with(|_| release());
         }
     }
 }

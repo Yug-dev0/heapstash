@@ -6,6 +6,7 @@
 
 mod cache;
 mod heap;
+mod lists;
 mod lock;
 mod os;
 mod purge;
@@ -58,6 +59,22 @@ impl FastAlloc {
         }
         cache::clear();
     }
+
+    /// Starts a thread that returns unused memory to the OS. Calling this again does
+    /// nothing.
+    ///
+    /// Without it, threads do so now and then when they allocate, also for threads that
+    /// sleep. That makes some allocations slower, and when *all* threads go quiet, the
+    /// last unused memory stays. The cleaner looks 50 times a second while there is
+    /// something to clean up, and once a second otherwise.
+    ///
+    /// ```
+    /// heapstash::FastAlloc.clean_in_background()?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn clean_in_background(&self) -> std::io::Result<()> {
+        purge::start_cleaner()
+    }
 }
 
 std::thread_local! {
@@ -90,7 +107,9 @@ fn init_thread() -> *mut ThreadHeap {
         }
         *key
     });
-    let Some(key) = key else { return ptr::null_mut() };
+    let Some(key) = key else {
+        return ptr::null_mut();
+    };
 
     // During thread exit `HEAP` may be reset before the key's destructor has run, in
     // which case the thread still has its heap.
@@ -200,6 +219,15 @@ unsafe impl GlobalAlloc for FastAlloc {
                         return resized;
                     }
                 }
+                (Some(_), None) if new_size > layout.size() => {
+                    let Some(len) = size::large_len(new_layout) else { return ptr::null_mut() };
+                    let (new, _) = cache::take_growing(len, layout.align());
+                    if !new.is_null() {
+                        ptr::copy_nonoverlapping(ptr, new, layout.size());
+                        self.dealloc(ptr, layout);
+                    }
+                    return new;
+                }
                 _ => {}
             }
             let new = self.alloc(new_layout);
@@ -239,7 +267,7 @@ unsafe fn resize_large(ptr: *mut u8, old: Layout, new: Layout) -> *mut u8 {
             // Copying to memory that is ready for use beats remapping, unless there is
             // a lot to copy: the kernel makes threads that change mappings wait.
             if new <= MAX_COPY {
-                let moved = cache::take_cached(new, align);
+                let moved = cache::take_growing_cached(new, align);
                 if !moved.is_null() {
                     ptr::copy_nonoverlapping(ptr, moved, old);
                     cache::give(ptr, old);

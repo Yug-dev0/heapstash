@@ -22,9 +22,11 @@ struct Mapping {
     len: usize,
     /// When it was cached.
     since: u64,
+    /// Whether it follows memory that was cut off from it, and may be in use.
+    cut: bool,
 }
 
-const EMPTY: Mapping = Mapping { ptr: ptr::null_mut(), len: 0, since: 0 };
+const EMPTY: Mapping = Mapping { ptr: ptr::null_mut(), len: 0, since: 0, cut: false };
 
 struct Cache {
     slots: [Mapping; SLOTS],
@@ -72,31 +74,63 @@ pub fn take(len: usize, align: usize) -> (*mut u8, bool) {
 
 /// Like [`take`], but null if the cache has no suitable mapping.
 pub fn take_cached(len: usize, align: usize) -> *mut u8 {
+    take_at(len, align, false)
+}
+
+/// Like [`take`], for a buffer that is growing, and so will probably grow again.
+pub fn take_growing(len: usize, align: usize) -> (*mut u8, bool) {
+    let cached = take_growing_cached(len, align);
+    if cached.is_null() { (os::map(len, align), true) } else { (cached, false) }
+}
+
+/// Like [`take_growing`], but null if the cache has no suitable mapping.
+pub fn take_growing_cached(len: usize, align: usize) -> *mut u8 {
+    take_at(len, align, true)
+}
+
+/// Takes from the smallest mapping that is large enough, or the largest when `growing`.
+/// If that one follows memory in use, a growing buffer goes in its middle: then both
+/// have room to grow in place.
+fn take_at(len: usize, align: usize, growing: bool) -> *mut u8 {
     let now = os::now_ms();
     let (found, expired) = CACHE.with(|cache| {
         let mut best: Option<usize> = None;
         for (i, m) in cache.slots.iter().enumerate() {
             if m.len >= len
                 && m.ptr.addr() & (align - 1) == 0
-                && best.is_none_or(|b| m.len < cache.slots[b].len)
+                && best.is_none_or(|b| (m.len < cache.slots[b].len) != growing)
             {
                 best = Some(i);
-                if m.len == len {
+                if m.len == len && !growing {
                     break;
                 }
             }
         }
         let found = match best {
             Some(i) => {
-                let m = &mut cache.slots[i];
-                let found = m.ptr;
-                cache.bytes -= len;
-                if m.len == len {
-                    *m = EMPTY;
-                } else {
-                    m.ptr = m.ptr.wrapping_add(len);
-                    m.len -= len;
+                let m = cache.slots[i];
+                let empty = cache.slots.iter().position(|m| m.ptr.is_null());
+                let mut before = 0;
+                if let Some(empty) = empty
+                    && growing
+                    && m.cut
+                    && m.len / 2 >= len
+                {
+                    before = (m.len / 2).next_multiple_of(align.max(STEP));
+                    if before + len <= m.len {
+                        cache.slots[empty] = Mapping { len: before, ..m };
+                    } else {
+                        before = 0;
+                    }
                 }
+                let found = m.ptr.wrapping_add(before);
+                let rest = m.len - before - len;
+                cache.bytes -= len;
+                cache.slots[i] = if rest == 0 {
+                    EMPTY
+                } else {
+                    Mapping { ptr: found.wrapping_add(len), len: rest, since: m.since, cut: true }
+                };
                 found
             }
             None => ptr::null_mut(),
@@ -134,14 +168,16 @@ pub unsafe fn give(ptr: *mut u8, len: usize) {
     debug_assert!(len.is_multiple_of(STEP));
     let now = os::now_ms();
     let (unwanted, expired) = CACHE.with(|cache| {
-        let mut new = Mapping { ptr, len, since: now };
+        let mut new = Mapping { ptr, len, since: now, cut: false };
         for i in 0..SLOTS {
             let m = cache.slots[i];
             if !m.ptr.is_null() && m.ptr.addr() + m.len == new.ptr.addr() {
-                new = Mapping { ptr: m.ptr, len: m.len + new.len, since: larger(&m, &new) };
+                let since = larger(&m, &new);
+                new = Mapping { ptr: m.ptr, len: m.len + new.len, since, cut: m.cut };
                 cache.remove(i);
             } else if !m.ptr.is_null() && new.ptr.addr() + new.len == m.ptr.addr() {
-                new = Mapping { ptr: new.ptr, len: m.len + new.len, since: larger(&m, &new) };
+                let since = larger(&m, &new);
+                new = Mapping { ptr: new.ptr, len: m.len + new.len, since, cut: new.cut };
                 cache.remove(i);
             }
         }
@@ -188,6 +224,11 @@ pub fn release_expired() {
         }
         release(expired);
     }
+}
+
+/// Whether nothing is cached.
+pub fn is_empty() -> bool {
+    CACHE.with(|cache| cache.bytes == 0)
 }
 
 /// Returns every cached mapping to the OS.

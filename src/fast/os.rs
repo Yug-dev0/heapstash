@@ -5,6 +5,13 @@ use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 static MAPPED: AtomicUsize = AtomicUsize::new(0);
 
+/// How often memory was returned to the system.
+static RETURNS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn returns() -> usize {
+    RETURNS.load(Relaxed)
+}
+
 pub fn mapped_bytes() -> usize {
     MAPPED.load(Relaxed)
 }
@@ -40,7 +47,9 @@ pub fn map(len: usize, align: usize) -> *mut u8 {
     // SAFETY: `p` was just mapped, and the trimmed ends lie inside the new mapping.
     unsafe {
         unmap(p, len);
-        let Some(padded) = len.checked_add(align) else { return ptr::null_mut() };
+        let Some(padded) = len.checked_add(align) else {
+            return ptr::null_mut();
+        };
         let p = mmap(ptr::null_mut(), padded);
         if p.is_null() {
             return p;
@@ -122,6 +131,7 @@ pub unsafe fn unmap(p: *mut u8, len: usize) {
     // SAFETY: guaranteed by the caller.
     if unsafe { libc::munmap(p.cast(), len) } == 0 {
         MAPPED.fetch_sub(len, Relaxed);
+        RETURNS.fetch_add(1, Relaxed);
     }
 }
 
@@ -138,6 +148,7 @@ pub unsafe fn purge(p: *mut u8, len: usize) {
     const ADVICE: libc::c_int = libc::MADV_DONTNEED;
     // SAFETY: guaranteed by the caller.
     unsafe { advise(p, len, ADVICE) };
+    RETURNS.fetch_add(1, Relaxed);
 }
 
 /// Tells macOS that a purged range is in use again, so that it is counted correctly.

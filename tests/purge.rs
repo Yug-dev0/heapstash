@@ -4,6 +4,7 @@
 
 use heapstash::FastAlloc;
 use std::alloc::{GlobalAlloc, Layout};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -93,4 +94,56 @@ fn unused_memory_is_returned() {
     let full = memory_used();
     drop(blocks);
     assert!(run_until(|| memory_used() < full - 48 * MIB), "the exited thread's memory stayed");
+
+    // A sleeping thread cannot clean up, so the running one does it.
+    let (sleeper, wake) = sleeping_thread();
+    let full = memory_used();
+    assert!(run_until(|| memory_used() < full - 48 * MIB), "the sleeping thread's memory stayed");
+    drop(wake);
+    sleeper.join().unwrap();
+
+    // The last thread to exit cleans up, since nothing may run afterwards.
+    thread::sleep(Duration::from_millis(1100)); // It does so once a second at most.
+    FastAlloc.trim();
+    let before = memory_used();
+    thread::scope(|s| {
+        s.spawn(|| {
+            // The small block gives the thread a heap, as any real one has.
+            let blocks: Vec<_> = (0..8).map(|_| Buf::new(8 * MIB, 1)).collect();
+            drop((Buf::new(100, 1), blocks));
+        });
+    });
+    thread::sleep(Duration::from_millis(50)); // The scope may end before the thread has exited.
+    assert!(memory_used() < before + 16 * MIB, "the last thread left {}", memory_used() / MIB);
+
+    // With all threads asleep, only the cleaner is left. It runs from here on.
+    FastAlloc.clean_in_background().unwrap();
+    FastAlloc.clean_in_background().unwrap();
+    let (sleeper, wake) = sleeping_thread();
+    let full = memory_used();
+    let start = Instant::now();
+    while memory_used() > full - 48 * MIB {
+        assert!(start.elapsed() < Duration::from_secs(20), "the cleaner did nothing");
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(wake);
+    sleeper.join().unwrap();
+}
+
+/// A thread that has freed 64 MiB and then sleeps until the sender is dropped. It keeps
+/// a few blocks, and checks them when it wakes up.
+fn sleeping_thread() -> (thread::JoinHandle<()>, mpsc::Sender<()>) {
+    let (wake, until_woken) = mpsc::channel::<()>();
+    let (ready, until_ready) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        let all: Vec<_> = (0..64 * MIB / 20_000).map(|i| Buf::new(20_000, i as u8)).collect();
+        let kept: Vec<_> = all.into_iter().step_by(200).collect();
+        ready.send(()).unwrap();
+        assert!(until_woken.recv().is_err());
+        kept.iter().for_each(Buf::check);
+        let again: Vec<_> = (0..1000).map(|i| Buf::new(20_000, i as u8)).collect();
+        again.iter().chain(&kept).for_each(Buf::check);
+    });
+    until_ready.recv().unwrap();
+    (thread, wake)
 }

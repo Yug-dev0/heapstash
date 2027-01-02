@@ -2,6 +2,8 @@
 //!
 //! * `FastAlloc`: a thread-caching global allocator for servers and other heavy,
 //!   multi-threaded programs (Unix, `std` feature, on by default).
+//! * `TrackedAlloc`: the same, with reports on what uses the memory, and memory limits
+//!   for parts of a program.
 //! * [`Heap`]: a fixed-size global allocator for `no_std` programs.
 //! * [`FreeList`]: the allocator core inside `Heap`: first-fit, address-ordered,
 //!   with splitting and coalescing.
@@ -13,10 +15,14 @@ extern crate std;
 #[cfg(all(unix, feature = "std"))]
 mod fast;
 mod heap;
+#[cfg(all(unix, feature = "std"))]
+mod track;
 
 #[cfg(all(unix, feature = "std"))]
 pub use fast::FastAlloc;
 pub use heap::Heap;
+#[cfg(all(unix, feature = "std"))]
+pub use track::{Group, GroupUse, OverLimit, Place, Report, TrackedAlloc, Watch};
 
 use core::alloc::Layout;
 use core::ptr::{self, NonNull};
